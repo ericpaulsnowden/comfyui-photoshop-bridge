@@ -140,6 +140,18 @@ class TestCreate:
         assert "mask" not in meta.to_dict()["edits"][0]
 
 
+class TestShareThatRefusesReplace:
+    def test_a_status_change_reaches_meta_json(self, manager, context, refusing_share):
+        meta = create_handoff(manager)
+        manager.mark_editing(meta.handoff_id)
+
+        assert read_stored_meta(context, meta.handoff_id)["status"] == "editing"
+        assert {p.name for p in manager.handoff_dir(meta.handoff_id).iterdir()} == {
+            "meta.json",
+            "orig_thumb.png",
+        }
+
+
 class TestLifecycle:
     def test_create_edit_ingest_flow(self, manager, context, events):
         meta = create_handoff(manager)

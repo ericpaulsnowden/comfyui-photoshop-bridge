@@ -8,6 +8,7 @@ recording ``send_event``.
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import threading
 from pathlib import Path
@@ -109,3 +110,20 @@ def launches(monkeypatch):
 
     monkeypatch.setattr(routes_module, "launch_photoshop", fake_launch)
     return calls
+
+
+@pytest.fixture
+def refusing_share(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every rename onto an existing file fails, as on an SMB share mounted
+    through the Linux desktop (gvfs); a rename to a free name works."""
+
+    def refusing(real):
+        def move(src, dst, **kwargs):
+            if os.path.exists(dst):
+                raise FileExistsError(17, "File exists", str(dst))
+            real(src, dst, **kwargs)
+
+        return move
+
+    monkeypatch.setattr(os, "replace", refusing(os.replace))
+    monkeypatch.setattr(os, "rename", refusing(os.rename))

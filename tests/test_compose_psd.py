@@ -2728,6 +2728,76 @@ class TestAtomicSave:
 
         assert target.stat().st_mode & 0o777 == 0o600
 
+    @pytest.mark.parametrize("mode", [0o664, 0o600])
+    def test_replaces_the_file_on_a_share_that_refuses_replace(
+        self, tmp_path, refusing_share, mode
+    ):
+        target = tmp_path / "review.psd"
+        _write_target(target, [Image.new("RGB", (6, 6), RED)], "Review 1")
+        target.chmod(mode)
+
+        psd, _, _, _ = compose_module._build_group_psd([Image.new("RGB", (6, 6), BLUE)], "New")
+        compose_module._atomic_save(psd, target)
+
+        assert [group.name for group in PSDImage.open(target)] == ["New"]
+        assert list(tmp_path.iterdir()) == [target]
+        if os.name == "posix":
+            assert target.stat().st_mode & 0o777 == mode
+
+    def test_a_share_that_goes_away_mid_save_still_names_the_backup(
+        self, tmp_path, refusing_share, monkeypatch
+    ):
+        """Installing, moving back AND removing the temp file all fail."""
+        target = tmp_path / "review.psd"
+        _write_target(target, [Image.new("RGB", (6, 6), RED)], "Review 1")
+        rename = os.rename
+
+        def failing_rename(src, dst):
+            if dst == target:
+                raise OSError("share went away")
+            rename(src, dst)
+
+        def failing_unlink(self, missing_ok=False):
+            raise OSError("share went away")
+
+        monkeypatch.setattr(os, "rename", failing_rename)
+        monkeypatch.setattr(Path, "unlink", failing_unlink)
+        psd, _, _, _ = compose_module._build_group_psd([Image.new("RGB", (6, 6), BLUE)], "New")
+        with pytest.raises(OSError) as raised:
+            compose_module._atomic_save(psd, target)
+
+        (backup,) = tmp_path.glob(".*.bak")
+        assert str(backup) in str(raised.value)
+
+    def test_append_is_recorded_as_our_own_write_before_the_old_file_is_removed(
+        self, context, manager, configured, refusing_share, monkeypatch
+    ):
+        """Removing it can outlast the watcher's debounce on a slow share, and
+        the watcher would take the new PSD for a Photoshop save."""
+        pytest.importorskip("torch")
+        target = context.input_dir / "review.psd"
+        _write_target(target, [Image.new("RGB", (10, 10), RED)], "Review 1")
+        recognised = []
+        unlink = Path.unlink
+
+        def checking_unlink(self, missing_ok=False):
+            if self.suffix == ".bak":
+                now = target.stat()
+                recognised.append(manager.is_own_write(target, now.st_size, now.st_mtime_ns))
+            unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", checking_unlink)
+        ComposePSD().execute(
+            group_name="Review",
+            mode=DONT_OPEN,
+            timeout_seconds=1800,
+            unique_id="1",
+            existing_psd_path=str(target),
+            image_1=make_tensor(GREEN, size=(10, 10)),
+        )
+
+        assert recognised == [True]
+
 
 class TestAppendExecute:
     """A non-empty ``existing_psd_path`` end-to-end, via :meth:`ComposePSD.execute`

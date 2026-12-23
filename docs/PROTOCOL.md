@@ -65,7 +65,7 @@ outside it.
 cannot tell who wrote a file from a raw filesystem event alone, so every write this
 package makes to a path that could be under watch calls
 `HandoffManager.record_own_write(path)` right after the write completes (after an
-atomic write's `os.replace`, never before); `CpsbWatcher._settle` checks
+atomic write's replace, never before); `CpsbWatcher._settle` checks
 `HandoffManager.is_own_write(path, size, mtime_ns)` before ever reading a settled
 file. The registry is keyed by the file's own resolved path, bounded to 128 entries
 (oldest-inserted evicted; re-recording refreshes a path's position), **not** by
@@ -1130,7 +1130,7 @@ Photoshop has its own control saying so.** There is no global setting.
 - **Own-write suppression (v0.5.37).** Every real write this node makes to disk — the
   fresh auto-numbered file, and the `existing_psd_path` append target, whether newly
   created or pre-existing — is registered with the shared, path-keyed own-write
-  registry (§1) right after the write lands (after `os.replace`, for the atomic
+  registry (§1) right after the write lands (after the replace, for the atomic
   append-mode write). Without this, pointing `existing_psd_path` at a file another
   handoff has open (e.g. a Load PSD node's `edit_in_place` original — §6b) would have
   the watcher misread this node's own write as that OTHER handoff's Photoshop save:
@@ -1218,10 +1218,18 @@ Photoshop has its own control saying so.** There is no global setting.
     not an error).
   - **Atomic write** (`_atomic_save`): `PSDImage.save()` opens its destination `"wb"`
     immediately, truncating the existing file before writing a byte — a mid-save failure
-    would leave the user's accumulated document unopenable. Writes to a `mkstemp` temp
+    would leave the user's accumulated document unopenable. Writes to a temp
     file in the SAME directory (guaranteeing one filesystem, so the final step is a true
-    atomic rename) and `os.replace()`s only after `save()` fully returns; on any exception
+    atomic rename) and replaces the target only after `save()` fully returns; on any exception
     the temp file is removed and the target is byte-for-byte untouched.
+  - **Shares that refuse to replace a file (v0.5.100).** An SMB share mounted through the
+    Linux desktop (gvfs) answers `os.replace` onto an existing file with `FileExistsError`.
+    `cpsb.context.replace_into_place` — used here and for `meta.json` and `cpsb.json` — then
+    moves the old file aside to `.cpsb-<hex>.bak` in the same folder, renames the new one in,
+    records the own write (§1), and only then removes the old, which can be slow on a share. If the new file cannot take the name the old one is moved back; if
+    that fails too, the error names the `.bak` file. The replace is not atomic on such a
+    share: the name is free for a moment between the two renames. The `.bak` name is
+    ignored by the watcher and by every PSD listing (not a PSD extension).
   - Guards: a non-RGB target is REFUSED naming its actual mode (psd-tools would silently
     desaturate/convert instead of erroring); a canvas-size mismatch WARNS naming both
     sizes and proceeds (psd-tools has no canvas-resize API, so a larger image is clipped).

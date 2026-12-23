@@ -69,12 +69,78 @@ def sanitize_managed_name(raw: Any) -> str:
     return name
 
 
+def replace_into_place(
+    tmp_path: Path, dest: Path, on_placed: Callable[[], None] | None = None
+) -> None:
+    """Move the finished *tmp_path* onto *dest*, replacing what is there.
+
+    ``os.replace`` does this atomically on an ordinary filesystem. An SMB
+    share mounted through the Linux desktop (gvfs) refuses it with
+    ``FileExistsError`` when *dest* exists, although a rename to a free name
+    works there. On that error the existing file is moved aside to a sibling,
+    the new one takes its name, and the sibling is removed. If the new file
+    cannot take the name, the old one is moved back and the error propagates;
+    if even that fails, the error names the sibling holding the old version.
+
+    The sibling's name starts with a dot and ends in ``.bak``, never ``.psd``:
+    the save watcher and every PSD listing skip it. *on_placed* runs as soon
+    as *dest* is the new file, before the sibling is removed (which can be
+    slow on a share). The caller removes *tmp_path* on failure. Same recovery
+    as comfyui-premiere-bridge's ``cprb.context.replace_into_place``.
+    """
+    aside = _put_in_place(tmp_path, dest)
+    if on_placed is not None:
+        on_placed()
+    if aside is None:
+        return
+    try:
+        aside.unlink()
+    except OSError as exc:
+        logger.warning(
+            "cpsb: saved %s, but the previous version could not be removed and is still at %s (%s)",
+            dest,
+            aside,
+            exc,
+        )
+
+
+def _put_in_place(tmp_path: Path, dest: Path) -> Path | None:
+    """The renames of :func:`replace_into_place`; returns the sibling the old
+    file was moved to, or ``None`` where that was not needed."""
+    try:
+        os.replace(tmp_path, dest)
+        return None
+    except FileExistsError:
+        if dest.is_dir():
+            raise  # only a file is ever replaced
+    aside = dest.with_name(f".cpsb-{os.urandom(4).hex()}.bak")
+    try:
+        os.rename(dest, aside)
+    except FileNotFoundError:
+        # *dest* vanished since the refusal: the name is free now.
+        os.rename(tmp_path, dest)
+        return None
+    try:
+        os.rename(tmp_path, dest)
+    except BaseException as exc:
+        try:
+            os.rename(aside, dest)
+        except OSError as restore_exc:
+            # The old version is intact, but in a hidden file: say where.
+            raise OSError(
+                f"could not save {dest}: {exc}; the previous version is at {aside} "
+                f"(moving it back failed: {restore_exc})"
+            ) from exc
+        raise
+    return aside
+
+
 class SettingsStore:
     """Thread-safe, disk-persisted store for the ``cpsb.json`` settings file.
 
     Backs the ``GET``/``POST /cpsb/settings`` routes (PROTOCOL.md §2). Reads
     are served from an in-memory copy; writes are merged and flushed to disk
-    atomically (write-to-temp then rename) so a crash mid-write never leaves
+    atomically (write-to-temp, then :func:`replace_into_place`) so a crash mid-write never leaves
     a truncated ``cpsb.json`` behind.
     """
 
@@ -135,7 +201,7 @@ class SettingsStore:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = self._path.with_suffix(".json.tmp")
         tmp_path.write_text(json.dumps(self._data, indent=2, sort_keys=True), encoding="utf-8")
-        tmp_path.replace(self._path)
+        replace_into_place(tmp_path, self._path)
 
 
 def load_settings(user_dir: Path) -> SettingsStore:

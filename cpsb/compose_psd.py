@@ -55,6 +55,7 @@ import logging
 import os
 import re
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -64,7 +65,7 @@ from psd_tools.constants import ColorMode
 
 from . import layers as layers_io
 from . import nodes
-from .context import CpsbContext
+from .context import CpsbContext, replace_into_place
 from .handoff import HandoffMeta, SourceRef, WaitOutcome, compute_source_hash
 from .psd_io import PSD_EXTENSIONS
 
@@ -1196,7 +1197,9 @@ def _keep_permissions(tmp_path: Path, dest: Path) -> None:
         os.chmod(tmp_path, mode)
 
 
-def _atomic_save(psd: PSDImage, target_path: Path) -> None:
+def _atomic_save(
+    psd: PSDImage, target_path: Path, on_placed: Callable[[], None] | None = None
+) -> None:
     """Save *psd* to *target_path* WITHOUT ever truncating a pre-existing file.
 
     CONSTRAINT 3 (the single most dangerous part of this feature):
@@ -1210,15 +1213,16 @@ def _atomic_save(psd: PSDImage, target_path: Path) -> None:
     This instead writes to a fresh, uniquely-named temp file in the SAME
     directory as *target_path* (:func:`_create_temp_beside`, guaranteeing the
     same filesystem so the final step is a true atomic rename rather than a
-    cross-filesystem copy), and only ``os.replace()``s it onto *target_path*
-    once :meth:`PSDImage.save` has fully returned. Any exception during the
-    save leaves *target_path* byte-for-byte untouched, and the temp file is
-    removed rather than left behind. An existing *target_path* keeps its
-    permissions.
+    cross-filesystem copy), and only moves it onto *target_path*
+    (:func:`cpsb.context.replace_into_place`) once :meth:`PSDImage.save` has
+    fully returned. Any exception during the save leaves *target_path*
+    byte-for-byte untouched, and the temp file is removed rather than left
+    behind. An existing *target_path* keeps its permissions.
 
     Args:
         psd: The (already-mutated, unsaved) document to write.
         target_path: The final destination -- pre-existing or not.
+        on_placed: Called as soon as *target_path* is the new file.
 
     Raises:
         Whatever :meth:`PSDImage.save` itself raises -- propagated after
@@ -1233,9 +1237,11 @@ def _atomic_save(psd: PSDImage, target_path: Path) -> None:
     try:
         psd.save(tmp_path)
         _keep_permissions(tmp_path, target_path)
-        os.replace(tmp_path, target_path)
+        replace_into_place(tmp_path, target_path, on_placed)
     except BaseException:
-        tmp_path.unlink(missing_ok=True)
+        # A failed cleanup must not hide the error, which may name the backup.
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
         raise
 
 
@@ -2128,7 +2134,6 @@ class PhotoshopComposePSD:
                 placements, canvas_width, canvas_height = _append_run_into_psd(
                     psd, pil_images, run_group_name, resolved_layer_names, prepared_stack
                 )
-                _atomic_save(psd, target_path)
                 # Own-write suppression (cpsb.handoff.HandoffManager.
                 # record_own_write -- see its docstring for the full
                 # rationale): if a `load_psd` edit_in_place handoff happens
@@ -2136,10 +2141,10 @@ class PhotoshopComposePSD:
                 # with its own watch on it, this write must never be
                 # mistaken for THAT other handoff's own Photoshop save --
                 # the confirmed compose-writes-into-a-watched-file loop bug.
-                # Recorded on the REAL final path, after _atomic_save's own
-                # os.replace has fully landed (record_own_write's own
-                # "finish the write, then record" contract).
-                manager.record_own_write(target_path)
+                # Recorded on the REAL final path, the moment the new file is
+                # there (record_own_write's "finish the write, then record"
+                # contract).
+                _atomic_save(psd, target_path, lambda: manager.record_own_write(target_path))
                 logger.info("cpsb compose_psd: node %s: wrote %s", node_id, target_path)
                 _emit_compose_written(state.context, node_id, target_path)
             else:
@@ -2160,12 +2165,11 @@ class PhotoshopComposePSD:
                 psd, canvas_width, canvas_height, placements = _build_group_psd(
                     pil_images, run_group_name, resolved_layer_names, prepared_stack, stack_canvas
                 )
-                _atomic_save(psd, target_path)
                 # Same own-write suppression as the "append into an existing
                 # target" branch above -- see that call's comment (this
                 # branch differs only in the target having just been created
                 # fresh rather than already existing).
-                manager.record_own_write(target_path)
+                _atomic_save(psd, target_path, lambda: manager.record_own_write(target_path))
                 logger.info("cpsb compose_psd: node %s: wrote %s", node_id, target_path)
                 _emit_compose_written(state.context, node_id, target_path)
             output_path = target_path
