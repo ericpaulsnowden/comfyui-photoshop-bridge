@@ -19,6 +19,7 @@ active handoff).
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -2664,6 +2665,49 @@ class TestAtomicSave:
 
         assert target.read_bytes() == original_bytes  # byte-for-byte untouched
         assert list(tmp_path.iterdir()) == [target]  # no leftover .tmp file
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+    @pytest.mark.parametrize("mode", [0o644, 0o664, 0o600, 0o444])
+    def test_a_save_keeps_the_files_permissions(self, tmp_path, mode):
+        """A private (0600) temp file taking the target's name locked every
+        other user of a share out of the PSD after one append."""
+        target = tmp_path / "shared.psd"
+        _write_target(target, [Image.new("RGB", (6, 6), RED)], "Review 1")
+        before = target.read_bytes()
+        target.chmod(mode)
+
+        psd, _, _, _ = compose_module._build_group_psd([Image.new("RGB", (6, 6), BLUE)], "G")
+        compose_module._atomic_save(psd, target)
+
+        assert target.read_bytes() != before
+        assert target.stat().st_mode & 0o777 == mode
+        assert list(tmp_path.iterdir()) == [target]
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+    def test_a_new_file_gets_the_ordinary_permissions(self, tmp_path):
+        ordinary = tmp_path / "ordinary.txt"
+        ordinary.write_text("x", encoding="utf-8")
+        target = tmp_path / "new.psd"
+
+        psd, _, _, _ = compose_module._build_group_psd([Image.new("RGB", (4, 4), RED)], "G")
+        compose_module._atomic_save(psd, target)
+
+        assert target.stat().st_mode & 0o777 == ordinary.stat().st_mode & 0o777
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+    def test_a_private_file_stays_private_where_chmod_is_refused(self, tmp_path, monkeypatch):
+        target = tmp_path / "private.psd"
+        _write_target(target, [Image.new("RGB", (6, 6), RED)], "Review 1")
+        target.chmod(0o600)
+
+        def refuse(*args, **kwargs):
+            raise PermissionError(1, "Operation not permitted")
+
+        monkeypatch.setattr(compose_module.os, "chmod", refuse)
+        psd, _, _, _ = compose_module._build_group_psd([Image.new("RGB", (6, 6), BLUE)], "G")
+        compose_module._atomic_save(psd, target)
+
+        assert target.stat().st_mode & 0o777 == 0o600
 
 
 class TestAppendExecute:

@@ -22,20 +22,13 @@ console is not UTF-8), and path-separator-neutral.
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 from pathlib import Path
 
+from bump_version import _targets  # same folder: Python puts a script's folder on sys.path
+
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
-
-
-def _load_bump_version():
-    """Import scripts/bump_version.py by path (``scripts/`` is not a package)."""
-    spec = importlib.util.spec_from_file_location("bump_version", SCRIPTS_DIR / "bump_version.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def collect_versions(repo_root: Path) -> tuple[dict[str, str], list[str]]:
@@ -47,7 +40,7 @@ def collect_versions(repo_root: Path) -> tuple[dict[str, str], list[str]]:
     """
     versions: dict[str, str] = {}
     problems: list[str] = []
-    for target in _load_bump_version()._targets(repo_root):
+    for target in _targets(repo_root):
         if not target.path.is_file():
             problems.append(f"{target.label}: file not found")
             continue
