@@ -2683,6 +2683,25 @@ class TestAtomicSave:
         assert target.stat().st_mode & 0o777 == mode
         assert list(tmp_path.iterdir()) == [target]
 
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX groups")
+    def test_a_save_keeps_the_files_group(self, tmp_path):
+        """New files here get another group than the target has (a shared folder
+        without setgid): the save hands the replacement to the target's group."""
+        target = tmp_path / "shared.psd"
+        _write_target(target, [Image.new("RGB", (6, 6), RED)], "Review 1")
+        ours = target.stat().st_gid
+        other = next((g for g in os.getgroups() if g != ours), None)
+        if other is None:
+            pytest.skip("this account is in one group only")
+        os.chown(target, -1, other)
+        target.chmod(0o640)
+
+        psd, _, _, _ = compose_module._build_group_psd([Image.new("RGB", (6, 6), BLUE)], "G")
+        compose_module._atomic_save(psd, target)
+
+        assert target.stat().st_gid == other
+        assert target.stat().st_mode & 0o777 == 0o640
+
     @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
     def test_a_new_file_gets_the_ordinary_permissions(self, tmp_path):
         ordinary = tmp_path / "ordinary.txt"

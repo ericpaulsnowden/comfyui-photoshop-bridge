@@ -1161,15 +1161,21 @@ def _create_temp_beside(dest: Path, name: str) -> Path:
     Not :func:`tempfile.mkstemp`: its private ``0600`` would become *dest*'s
     mode when the temp file takes its name, locking every other user of a
     network share out of the file. This one starts with the permissions *dest*
-    has or, for a new file, the ordinary ones the umask gives -- plus owner
+    has (and its group, which a shared folder's other users may depend on)
+    or, for a new file, the ordinary ones the umask gives -- plus owner
     read/write, so the caller can fill it even when *dest* is read-only.
     """
     try:
-        mode = stat.S_IMODE(os.stat(dest).st_mode) | 0o600
+        old = os.stat(dest)
     except FileNotFoundError:
-        mode = 0o666
+        old = None
+    mode = 0o666 if old is None else stat.S_IMODE(old.st_mode) | 0o600
     tmp_path = dest.with_name(name)
     os.close(os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode))
+    # Always equal on Windows, which has no os.chown.
+    if old is not None and os.stat(tmp_path).st_gid != old.st_gid:
+        with contextlib.suppress(OSError):  # not a member of that group
+            os.chown(tmp_path, -1, old.st_gid)
     return tmp_path
 
 
