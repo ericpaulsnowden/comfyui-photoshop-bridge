@@ -48,12 +48,13 @@ MASK output is derived from the overall composite's alpha instead (see
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import re
-import tempfile
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -1154,6 +1155,41 @@ def _log_canvas_mismatch_if_needed(
         )
 
 
+def _create_temp_beside(dest: Path, name: str) -> Path:
+    """Create the empty temp file *name* next to *dest* and return its path.
+
+    Not :func:`tempfile.mkstemp`: its private ``0600`` would become *dest*'s
+    mode when the temp file takes its name, locking every other user of a
+    network share out of the file. This one starts with the permissions *dest*
+    has or, for a new file, the ordinary ones the umask gives -- plus owner
+    read/write, so the caller can fill it even when *dest* is read-only.
+    """
+    try:
+        mode = stat.S_IMODE(os.stat(dest).st_mode) | 0o600
+    except FileNotFoundError:
+        mode = 0o666
+    tmp_path = dest.with_name(name)
+    os.close(os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode))
+    return tmp_path
+
+
+def _keep_permissions(tmp_path: Path, dest: Path) -> None:
+    """Give the finished *tmp_path* the exact permissions of the *dest* it is
+    about to replace; a new *dest* keeps the ones the temp file has.
+
+    POSIX only: Windows has just a read-only flag, which already makes
+    ``os.replace`` refuse and would also stop the temp file being removed.
+    """
+    if os.name != "posix":
+        return
+    try:
+        mode = stat.S_IMODE(os.stat(dest).st_mode)
+    except FileNotFoundError:
+        return
+    with contextlib.suppress(OSError):  # a mount without permissions
+        os.chmod(tmp_path, mode)
+
+
 def _atomic_save(psd: PSDImage, target_path: Path) -> None:
     """Save *psd* to *target_path* WITHOUT ever truncating a pre-existing file.
 
@@ -1166,12 +1202,13 @@ def _atomic_save(psd: PSDImage, target_path: Path) -> None:
     PSD would be left truncated and unopenable, with no way back.
 
     This instead writes to a fresh, uniquely-named temp file in the SAME
-    directory as *target_path* (:func:`tempfile.mkstemp`, guaranteeing the
+    directory as *target_path* (:func:`_create_temp_beside`, guaranteeing the
     same filesystem so the final step is a true atomic rename rather than a
     cross-filesystem copy), and only ``os.replace()``s it onto *target_path*
     once :meth:`PSDImage.save` has fully returned. Any exception during the
     save leaves *target_path* byte-for-byte untouched, and the temp file is
-    removed rather than left behind.
+    removed rather than left behind. An existing *target_path* keeps its
+    permissions.
 
     Args:
         psd: The (already-mutated, unsaved) document to write.
@@ -1184,13 +1221,12 @@ def _atomic_save(psd: PSDImage, target_path: Path) -> None:
         likewise real exceptions, not silently-logged best-efforts).
     """
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        dir=str(target_path.parent), prefix=f".{target_path.name}.", suffix=".tmp"
+    tmp_path = _create_temp_beside(
+        target_path, f".{target_path.name}.{os.urandom(4).hex()}.tmp"
     )
-    os.close(fd)
-    tmp_path = Path(tmp_name)
     try:
         psd.save(tmp_path)
+        _keep_permissions(tmp_path, target_path)
         os.replace(tmp_path, target_path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
