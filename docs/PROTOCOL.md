@@ -1222,14 +1222,15 @@ Photoshop has its own control saying so.** There is no global setting.
     file in the SAME directory (guaranteeing one filesystem, so the final step is a true
     atomic rename) and replaces the target only after `save()` fully returns; on any exception
     the temp file is removed and the target is byte-for-byte untouched.
-  - **Shares that refuse to replace a file (v0.5.100).** An SMB share mounted through the
+  - **Shares that refuse to replace a file (v0.5.101).** An SMB share mounted through the
     Linux desktop (gvfs) answers `os.replace` onto an existing file with `FileExistsError`.
     `cpsb.context.replace_into_place` — used here and for `meta.json` and `cpsb.json` — then
     moves the old file aside to `.cpsb-<hex>.bak` in the same folder, renames the new one in,
     records the own write (§1), and only then removes the old, which can be slow on a share. If the new file cannot take the name the old one is moved back; if
     that fails too, the error names the `.bak` file. The replace is not atomic on such a
     share: the name is free for a moment between the two renames. The `.bak` name is
-    ignored by the watcher and by every PSD listing (not a PSD extension).
+    ignored by the watcher and by every PSD listing (not a PSD extension). A folder with the
+    target's name is never moved aside, nor is anything the share cannot look up: the save fails.
   - Guards: a non-RGB target is REFUSED naming its actual mode (psd-tools would silently
     desaturate/convert instead of erroring); a canvas-size mismatch WARNS naming both
     sizes and proceeds (psd-tools has no canvas-resize API, so a larger image is clipped).

@@ -10,9 +10,11 @@ so the rest of ``cpsb`` is fully testable without ComfyUI installed.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
+import stat
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -111,8 +113,11 @@ def _put_in_place(tmp_path: Path, dest: Path) -> Path | None:
         os.replace(tmp_path, dest)
         return None
     except FileExistsError:
-        if dest.is_dir():
-            raise  # only a file is ever replaced
+        # Only a file is ever moved aside. Not Path.is_dir(): on Python 3.14 it
+        # answers False when the lookup itself fails.
+        with contextlib.suppress(FileNotFoundError):
+            if stat.S_ISDIR(os.stat(dest).st_mode):
+                raise
     aside = dest.with_name(f".cpsb-{os.urandom(4).hex()}.bak")
     try:
         os.rename(dest, aside)

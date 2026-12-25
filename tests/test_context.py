@@ -200,6 +200,37 @@ class TestReplaceIntoPlaceOnAShareThatRefusesReplace:
 
         assert (folder / "keep.txt").read_text(encoding="utf-8") == "keep"
 
+    def test_nothing_is_moved_when_the_share_cannot_say_whether_it_is_a_folder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Path.is_dir() answers False to a failed lookup on Python 3.14."""
+        folder = tmp_path / "review.psd"
+        folder.mkdir()
+        (folder / "keep.txt").write_text("keep", encoding="utf-8")
+        finished = tmp_path / "new.tmp"
+        finished.write_bytes(b"new")
+
+        with monkeypatch.context() as patched:
+            real_stat = os.stat
+
+            def failing_stat(path, *args, **kwargs):
+                if str(path) == str(folder):
+                    raise OSError(5, "Input/output error")
+                return real_stat(path, *args, **kwargs)
+
+            def refusing(src, dst) -> None:
+                # The share stops answering only after the refusal.
+                patched.setattr(os, "stat", failing_stat)
+                patched.setattr(os.path, "isdir", lambda path: False)
+                raise FileExistsError(17, "File exists", str(dst))
+
+            patched.setattr(os, "replace", refusing)
+            with pytest.raises(OSError):
+                replace_into_place(finished, folder)
+
+        assert (folder / "keep.txt").read_text(encoding="utf-8") == "keep"
+        assert set(tmp_path.iterdir()) == {folder, finished}
+
     def test_an_old_file_that_cannot_be_removed_is_logged_and_not_listed(
         self,
         target: Path,
