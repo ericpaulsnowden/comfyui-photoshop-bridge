@@ -14,7 +14,9 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
+from psd_tools import PSDImage
 
+from cpsb.compose_psd import _atomic_save
 from cpsb.context import CpsbContext
 from cpsb.handoff import HandoffManager, HandoffMeta, SourceRef
 from cpsb.psd_io import write_psd
@@ -432,6 +434,51 @@ class TestSharedOriginal:
         settle_quietly(DEBOUNCE_MS / 1000 * 3)
         assert len(manager.get(rerunning).edits) == 1  # once per save
         assert manager.get(ignoring).edits == []  # its own policy still applies
+
+
+class TestComposeSaveOnAShareThatRefusesReplace:
+    """Compose replacing a watched original there moves the old file aside to
+    a sibling first; none of those renames is a Photoshop save."""
+
+    @staticmethod
+    def _blue_psd() -> PSDImage:
+        return PSDImage.frompil(Image.new("RGB", (24, 16), (0, 0, 200)))
+
+    def test_a_replaced_original_is_not_ingested(self, watcher, manager, tmp_path, refusing_share):
+        original = tmp_path / "input" / "original.psd"
+        write_psd(original, Image.new("RGB", (24, 16), (10, 20, 30)))
+        meta = create_edit_in_place_handoff(manager, original)
+        watcher.watch_original(meta.handoff_id, original)
+
+        _atomic_save(self._blue_psd(), original, lambda: manager.record_own_write(original))
+        settle_quietly(DEBOUNCE_MS / 1000 * 5)
+
+        assert manager.get(meta.handoff_id).edits == []
+
+    def test_a_restored_original_is_not_ingested_again(
+        self, watcher, manager, tmp_path, refusing_share, monkeypatch
+    ):
+        original = tmp_path / "input" / "original.psd"
+        write_psd(original, Image.new("RGB", (24, 16), (10, 20, 30)))
+        meta = create_edit_in_place_handoff(manager, original)
+        watcher.watch_original(meta.handoff_id, original)
+        write_psd(original, Image.new("RGB", (24, 16), (200, 0, 0)))  # a Photoshop save
+        wait_for_edit_count(manager, meta.handoff_id, 1)
+        rename = os.rename
+
+        def failing(src, dst):
+            if str(src).endswith(".tmp"):
+                raise OSError("share went away")
+            rename(src, dst)
+
+        monkeypatch.setattr(os, "rename", failing)
+        with pytest.raises(OSError, match="share went away"):
+            _atomic_save(self._blue_psd(), original)
+        settle_quietly(DEBOUNCE_MS / 1000 * 5)
+
+        assert len(manager.get(meta.handoff_id).edits) == 1
+        with Image.open(original) as restored:
+            assert restored.getpixel((0, 0)) == (200, 0, 0)
 
 
 class TestCorruptInstructionsChannel:

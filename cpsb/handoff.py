@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 from PIL import Image
 
-from .context import CpsbContext
+from .context import CpsbContext, replace_into_place
 
 logger = logging.getLogger("cpsb")
 
@@ -887,7 +887,7 @@ class HandoffManager:
             never been called. Matches this method's predecessor's own
             posture (also a silent no-op on a missing file). Call this AFTER
             the write is fully complete -- including, for an atomic
-            write-temp-then-``os.replace`` sequence
+            write-temp-then-replace sequence
             (:func:`cpsb.compose_psd._atomic_save`), after the replace, on
             the real final destination path, never the temp path.
         """
@@ -1434,7 +1434,7 @@ class HandoffManager:
         path = folder / "meta.json"
         tmp_path = path.with_suffix(".json.tmp")
         tmp_path.write_text(json.dumps(meta.to_dict(), indent=2), encoding="utf-8")
-        tmp_path.replace(path)
+        replace_into_place(tmp_path, path)
 
     # -- scan-on-boot recovery & cleanup -----------------------------------
 
