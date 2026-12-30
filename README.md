@@ -35,7 +35,7 @@ Two different questions, so don't read one table for the other: this table is ab
 
 ## The nodes
 
-Right-clicking any image and choosing **Open in Photoshop** is the core action, and it needs no node at all — it works on `LoadImage`-style nodes, generated previews, and saved outputs. On top of that, the pack adds eleven nodes, organized under **Photoshop Bridge** in the node browser — and the grouping tells you what you need before you place a node:
+Right-clicking any image and choosing **Open in Photoshop** is the core action, and it needs no node at all — it works on `LoadImage`-style nodes, generated previews and saved outputs, in the assets panel (Generated and Imported), in the job history, and in the full-size viewer. Right-click one image of a batch to open that one, or select up to eight in the assets panel to open them all. On top of that, the pack adds eleven nodes, organized under **Photoshop Bridge** in the node browser — and the grouping tells you what you need before you place a node:
 
 | Node-browser group | What's in it |
 |---|---|
@@ -194,7 +194,7 @@ Expect about a second from stroke to re-render on a strong GPU: live iteration, 
 
 **Use it**
 
-1. Right-click any image — a `LoadImage` node, a generated preview, a saved output — and choose **Open in Photoshop**.
+1. Right-click any image — on a node, in the generated feed, in the job history or in the full-size viewer — and choose **Open in Photoshop**.
 2. Photoshop opens (or comes to the front) with the image loaded.
 3. Edit it. Add layers, adjustments, whatever you need.
 4. Hit Cmd/Ctrl+S.

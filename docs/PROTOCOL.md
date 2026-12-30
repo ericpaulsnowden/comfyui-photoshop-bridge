@@ -93,7 +93,7 @@ case; it is not a separate mechanism.
 {
   "handoff_id": "a1b2c3d4",
   "origin_node_id": "17",
-  "origin_kind": "load_image" | "terminal_output" | "bridge_node" | "load_psd" | "manual_send",
+  "origin_kind": "load_image" | "terminal_output" | "bridge_node" | "load_psd" | "manual_send" | "asset",
   "workflow_name": "my-workflow",
   "source_hash": "<sha256 hex of the original image's normalized PNG encoding>",
   "source": {"filename": "ComfyUI_00042_.png", "subfolder": "", "type": "output"},
@@ -154,6 +154,13 @@ Additional field semantics:
 - Active-handoff lookup (`mode:"new"` 409 check, "Edit Original" targeting) is scoped by
   `workflow_name` when both the request's and the candidate's names are non-empty; an
   empty name on either side is a wildcard (unsaved workflows, bridge handoffs).
+- One handoff per **image** (v0.5.102): a `terminal_output` node can show a whole batch,
+  so its lookup also matches the image (the handoff's `source`, or one of its own edits,
+  which is what the node shows after a round trip). Before, opening a second image of a
+  batch superseded the first, and saves in the first document were then refused.
+- `asset` handoffs (v0.5.102) have no node: `origin_node_id` is
+  `asset:<type>/<subfolder>/<filename>`, set by the server, and `workflow_name` is empty.
+  The file is the identity, in every workflow.
 
 ---
 
@@ -172,7 +179,9 @@ Create a handoff and open it in Photoshop. Body (JSON):
   "subfolder": "",
   "type": "output",              // "input" | "output" | "temp" — same triple as /view
   "origin_node_id": "17",         // graph node id as string
-  "origin_kind": "load_image",    // "load_image" | "terminal_output" | "bridge_node" | "load_psd" | "manual_send"
+  "origin_kind": "load_image",    // "load_image" | "terminal_output" | "bridge_node" | "load_psd" | "manual_send" | "asset"
+                                  // (asset: an image with no node behind it, e.g. from the
+                                  //  assets panel; origin_node_id is ignored and may be left out)
                                   // (manual_send bodies are only ever the gallery RE-opening a pushed
                                   //  card, mode:"original" — a push itself is created by §3's
                                   //  manual_push websocket message, never by this route)
@@ -181,8 +190,9 @@ Create a handoff and open it in Photoshop. Body (JSON):
 }
 ```
 
-- `mode:"new"`: no active handoff expected for this node. If one exists (status
-  `pending`/`editing`/`edited`), respond **409** with
+- `mode:"new"`: no active handoff expected for this image (§1). If one exists (status
+  `pending`/`editing`/`edited`) for the same pixels, or the request names one of that
+  handoff's own edits, respond **409** with
   `{"error": ..., "existing_handoff_id": "..."}` — the frontend then shows
   "Edit Original / Start Fresh" and re-calls with the chosen mode.
 - `client_remote_ok` (optional bool, default false): acknowledges the client-locality
@@ -213,7 +223,7 @@ triple points at a `.psd`/`.psb` the user loaded (Load PSD node). Handoff creati
 COPIES that file verbatim as `source.psd` — never `write_psd`/`frompil` — so the user
 edits a file with their layers intact; the ORIGINAL stays untouched (non-destructive).
 `source_hash` = sha256 of the raw PSD bytes (not a PNG encoding). The thumbnail comes
-from the §4 flatten of the copy.
+from the §4 flatten of the copy. An `asset` that is a `.psd`/`.psb` takes the same path.
 
 Tier selection: if a UXP plugin websocket is currently connected → Tier 2 (send
 `open_handoff` over WS); else if Tier 1 available → OS-launch Photoshop with the PSD
@@ -712,7 +722,7 @@ end here. It:
    background's own colour changes the MASK without changing the flattened composite;
    such a save is a real change (new edit, `cpsb.updated`), not a duplicate. Every other
    handoff keeps composite-only dedup.
-3. If `origin_kind == "terminal_output"` and the source was in `output/` and setting
+3. If `origin_kind` is `terminal_output` or `asset` and the source was in `output/` and setting
    `sibling_outputs` is on: also writes `<origname>_ps<N>.png` next to the original
    output file and records it as `sibling_output` in the edit entry. `<N>` is the first
    index whose file does not already exist in that folder and is not named by any
@@ -820,7 +830,7 @@ rule, and the mounted gallery re-evaluates them when the active workflow changes
 
 Frontend paste-back behavior on `cpsb.updated` is specified in PLAN §3 (clipspace-style
 widget update for `load_image`/`bridge_node`; cosmetic preview + toast with
-"[Add as node]" for `terminal_output`). Auto-queue policy (v0.5.98, owner rule
+"[Add as node]" for `terminal_output`; that toast alone for `asset`). Auto-queue policy (v0.5.98, owner rule
 2026-11-24): **an arriving edit queues the workflow only when the node that opened
 Photoshop has its own control saying so.** There is no global setting.
 - `load_image` origins (a right-click "Open in Photoshop" on `LoadImage` or any other
@@ -830,7 +840,7 @@ Photoshop has its own control saying so.** There is no global setting.
 - `load_psd` origins: queue IFF the handoff's `trigger_policy` — the node's `on_save`
   widget, read at open time (§6b) — is `"Re-run workflow"`. (Paste-back never rewrites
   the node's file widget — the edit is consumed by the node's own execute()/IS_CHANGED.)
-- `terminal_output` and `manual_send` origins: NEVER.
+- `terminal_output`, `manual_send` and `asset` origins: NEVER.
 - `bridge_node` origins: queue IFF the origin node's `mode` widget is
   `"Re-run on every save"` (§6). For the
   other two modes, NEVER: a blocking bridge node delivers the arriving edit
@@ -1613,7 +1623,7 @@ useless to someone sitting elsewhere but legitimate for VNC/dual-screen setups.
 - The context-menu integration registers via `getNodeMenuItems` when available,
   falling back to a `getExtraMenuOptions` monkeypatch on older frontends (spike §8-1
   will confirm image-region behavior; menu items appear regardless via the node menu).
-- Menu items offered on any node whose `node.imgs` is non-empty: "Open in Photoshop"
+- Menu items offered on any node that shows an image: "Open in Photoshop"
   (no active handoff), or "Edit Original in Photoshop" + "Start Fresh in Photoshop"
   (active handoff exists — tracked client-side from `cpsb.status` events + initial
   `/cpsb/status` fetch).
@@ -1625,8 +1635,8 @@ useless to someone sitting elsewhere but legitimate for VNC/dual-screen setups.
   `mode:"original"` reopens the STALE handoff's stored PSD unconditionally. menu.js now
   additionally requires the handoff's recorded `source` to match the node's CURRENT
   content before offering the submenu: `load_psd` → source.filename equals the node's psd
-  combo selection; `load_image`/`terminal_output` → the source triple matches ANY of
-  `node.imgs` (batches are real); `bridge_node` → no gate (its source.psd is
+  combo selection; `load_image`/`terminal_output` → the image being opened is the
+  source, or one of this handoff's edits (`<managed_dir>/<handoff_id>/`); `bridge_node` → no gate (its source.psd is
   generated/managed — node identity is the correct key and staleness is handled by
   server-side supersede); unknown origin_kind or missing source → fail OPEN, so a
   version-skewed server never silently kills the menu. On rejection the node gets the
@@ -1634,8 +1644,21 @@ useless to someone sitting elsewhere but legitimate for VNC/dual-screen setups.
   In-flight edits are unaffected: pasteback keys strictly by handoff_id, never by this
   menu decision. Residual known gap: a stale bridge_node handoff cross-matching via the
   empty-workflow-name wildcard is still offered (no pixel identity is knowable client-side).
-- Batch nodes (`node.imgs.length > 1`): open the **currently displayed** image
-  (`node.imageIndex ?? 0`); an "Open all N in Photoshop" item appears for N ≤ 8.
+- Batch nodes: open the image under the pointer, else the enlarged one, else the first;
+  an "Open all N in Photoshop" item appears for N ≤ 8. The list comes from `node.imgs` on
+  the classic canvas and from `app.nodeOutputs` for ComfyUI's Vue nodes, which leave
+  `node.imgs` empty while a batch is shown as a grid.
+- **Images anywhere** (v0.5.102, `open_media.js`): the same entry on every image ComfyUI
+  shows outside a node, sent as `origin_kind: "asset"`.
+  - Assets panel (grid, list, "…" menu) and job history: ComfyUI has no extension hook
+    there, so the entry is added to its menu as it opens. A right-click on one of several
+    selected cards means all of them (at most 8, the "Open all" limit); the panel only
+    keeps cards near the visible ones on the page, so a longer selection says "in view".
+    The file is read from the card's own drag data (`application/x-comfy-asset-info`).
+  - Full-size viewer and other images with no menu: a small menu of our own (Open in
+    Photoshop, Copy image, Save image as…). Shift + right-click gives the browser's.
+  - The node entries are moved from below Delete to the top of ComfyUI's menu.
+  - If ComfyUI's markup changes, the entry is missing; nothing else is affected.
 - Frontend settings (ComfyUI settings API, ids): `cpsb.showUpgradeBanner` (bool, default
   true). (`cpsb.autoQueue` was removed in v0.5.98 — §5; a value still stored in a user's
   ComfyUI settings is ignored.)

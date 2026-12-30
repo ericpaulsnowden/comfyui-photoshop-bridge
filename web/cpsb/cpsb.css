@@ -795,3 +795,45 @@
     background: #eee;
   }
 }
+
+/* ---- Right-click menu for images ComfyUI gives no menu (open_media.js) ---- */
+
+.cpsb-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 100000;
+  min-width: 12rem;
+  padding: 4px;
+  border: 1px solid var(--border-color, #4e4e4e);
+  border-radius: 8px;
+  background: var(--comfy-menu-bg, #353535);
+  color: var(--input-text, #ddd);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  font: 14px/1.4 Inter, Arial, sans-serif;
+  pointer-events: auto;
+}
+
+.cpsb-menu-item {
+  display: block;
+  width: 100%;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cpsb-menu-item:hover:not(:disabled),
+.cpsb-menu-item:focus {
+  background: var(--comfy-input-bg, #222);
+  outline: none;
+}
+
+.cpsb-menu-item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

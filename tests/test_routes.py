@@ -506,6 +506,138 @@ class TestOpen:
         assert body["tier2_connected"] is False
 
 
+class TestImagesAnywhere:
+    """Identity of an opened image (PROTOCOL.md §2): a batch node has one
+    handoff per image, and ``origin_kind: "asset"`` has no node at all.
+    """
+
+    @staticmethod
+    def write_batch(context, *names: str) -> None:
+        for i, name in enumerate(names):
+            (context.output_dir / name).write_bytes(png_bytes((10 * i, 90, 40)))
+
+    @staticmethod
+    async def open_ok(client, **overrides) -> str:
+        response = await client.post("/cpsb/open", json=open_body(**overrides))
+        body = await response.json()
+        assert response.status == 200, body
+        return body["handoff_id"]
+
+    @staticmethod
+    def asset(filename: str, **overrides) -> dict:
+        body = {
+            "filename": filename,
+            "subfolder": "",
+            "type": "output",
+            "origin_kind": "asset",
+            "mode": "new",
+        }
+        body.update(overrides)
+        return body
+
+    async def test_every_image_of_a_batch_node_stays_saveable(
+        self, client, context, manager, launches
+    ):
+        names = ["b1.png", "b2.png", "b3.png"]
+        self.write_batch(context, *names)
+        ids = [
+            await self.open_ok(client, filename=name, origin_kind="terminal_output")
+            for name in names
+        ]
+        assert len(set(ids)) == 3
+        for handoff_id in ids:
+            saved = await client.post(
+                "/cpsb/upload", data=upload_form(handoff_id, png_bytes((1, 2, 3)))
+            )
+            assert saved.status == 200, await saved.text()
+            assert manager.get(handoff_id).status == "edited"
+
+    async def test_regenerated_batch_image_still_supersedes_its_own_handoff(
+        self, client, context, manager, launches
+    ):
+        self.write_batch(context, "b1.png", "b2.png")
+        first = await self.open_ok(client, filename="b1.png", origin_kind="terminal_output")
+        other = await self.open_ok(client, filename="b2.png", origin_kind="terminal_output")
+        (context.output_dir / "b1.png").write_bytes(png_bytes((200, 0, 0)))
+        await self.open_ok(client, filename="b1.png", origin_kind="terminal_output")
+        assert manager.get(first).status == "superseded"
+        assert manager.get(other).status == "editing"
+
+    @pytest.mark.parametrize("origin_kind", ["terminal_output", "load_image"])
+    async def test_opening_the_shown_edit_conflicts_instead_of_dropping_layers(
+        self, client, manager, source_image, launches, origin_kind
+    ):
+        handoff_id = await self.open_ok(client, origin_kind=origin_kind)
+        saved = await client.post(
+            "/cpsb/upload", data=upload_form(handoff_id, png_bytes((5, 5, 5)))
+        )
+        edit = await saved.json()
+        shown = open_body(
+            origin_kind=origin_kind,
+            filename=edit["filename"],
+            subfolder=edit["subfolder"],
+            type="input",
+        )
+
+        conflict = await client.post("/cpsb/open", json=shown)
+        assert conflict.status == 409
+        assert (await conflict.json())["existing_handoff_id"] == handoff_id
+
+        reopened = await client.post("/cpsb/open", json={**shown, "mode": "original"})
+        assert (await reopened.json())["handoff_id"] == handoff_id
+
+    async def test_asset_opens_without_a_node_and_is_keyed_by_file(
+        self, client, context, manager, launches
+    ):
+        self.write_batch(context, "a.png", "b.png")
+        first = await client.post("/cpsb/open", json=self.asset("a.png"))
+        assert first.status == 200, await first.text()
+        first_id = (await first.json())["handoff_id"]
+        meta = manager.get(first_id)
+        assert meta.origin_node_id == "asset:output//a.png"
+        assert meta.workflow_name == ""
+
+        other = await client.post("/cpsb/open", json=self.asset("b.png"))
+        assert other.status == 200
+        again = await client.post("/cpsb/open", json=self.asset("a.png", workflow_name="wf2"))
+        assert again.status == 409
+        assert (await again.json())["existing_handoff_id"] == first_id
+        original = await client.post("/cpsb/open", json=self.asset("a.png", mode="original"))
+        assert (await original.json())["handoff_id"] == first_id
+
+    async def test_asset_ignores_a_node_id_sent_by_the_client(
+        self, client, context, manager, source_image, launches
+    ):
+        """An empty workflow_name is a wildcard, so an asset carrying a real
+        node id would be offered as that node's edit in every workflow."""
+        response = await client.post(
+            "/cpsb/open", json=self.asset(SOURCE_FILENAME, origin_node_id="17")
+        )
+        assert response.status == 200
+        assert manager.find_active_for_node("17", "wf") is None
+
+    async def test_asset_edit_of_an_output_is_saved_beside_it(
+        self, client, context, launches, source_image
+    ):
+        response = await client.post("/cpsb/open", json=self.asset(SOURCE_FILENAME))
+        handoff_id = (await response.json())["handoff_id"]
+        await client.post("/cpsb/upload", data=upload_form(handoff_id, png_bytes((5, 5, 5))))
+        assert (context.output_dir / "ComfyUI_00042__ps1.png").is_file()
+
+    async def test_asset_psd_keeps_its_layers(self, client, context, manager, launches, tmp_path):
+        original = layered_psd_bytes(tmp_path)
+        (context.input_dir / "poster.psd").write_bytes(original)
+        response = await client.post("/cpsb/open", json=self.asset("poster.psd", type="input"))
+        assert response.status == 200, await response.text()
+        meta = manager.get((await response.json())["handoff_id"])
+        assert manager.psd_path(meta).read_bytes() == original
+
+    async def test_other_kinds_still_need_a_node(self, client, source_image, launches):
+        body = open_body()
+        del body["origin_node_id"]
+        assert (await client.post("/cpsb/open", json=body)).status == 400
+
+
 class TestAutoSupersedeOnChangedSource:
     """PROTOCOL.md §6's bridge-node rule, mirrored at ``POST /cpsb/open``:
     ``mode:"new"`` against an active handoff only 409s when the incoming

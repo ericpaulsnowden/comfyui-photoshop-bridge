@@ -1,7 +1,8 @@
 /**
  * @file The ONE shared `/cpsb/open` flow. Every open call site in this
- * extension — menu.js's single-image open, menu.js's "Open all N" batch
- * loop, gallery.js's card Re-open and "Open fresh copy" — routes through
+ * extension — menu.js's single-image open, open_media.js's opens from the
+ * assets panel and viewer, the "Open N" batch both share, gallery.js's card
+ * Re-open and "Open fresh copy" — routes through
  * this module rather than calling `api.openHandoff` directly, so the
  * PROTOCOL.md §2 interactive protocol around that route behaves identically
  * everywhere:
@@ -216,7 +217,7 @@ export async function openInteractive(body, { successSummary = 'Opening in Photo
       const choice = await ui.chooseDialog({
         title: 'Already editing this image',
         message:
-          'An edit is already in progress for this node. Continue editing ' +
+          'An edit is already in progress for this image. Continue editing ' +
           'the same Photoshop document, or start over from the current image?',
         choices: [
           { label: 'Edit Original', value: 'original', primary: true },
@@ -243,6 +244,54 @@ export async function openInteractive(body, { successSummary = 'Opening in Photo
     })
     return false
   }
+}
+
+/** Most images one click opens: each is a Photoshop document of its own. */
+export const MAX_BATCH_OPEN = 8
+
+/**
+ * Opens several images without interrupting the batch with a per-image
+ * dialog — an image that already has an active handoff is silently re-opened
+ * (`mode: "original"`) instead of popping the Edit Original / Start Fresh
+ * chooser N times. The PROTOCOL.md §2 remote-open confirm is likewise
+ * resolved at most ONCE for the whole batch, not per image: client locality
+ * can't change between images in the same call, and
+ * {@link openWithRemoteConfirm} persists an "allow" to `localStorage` before
+ * the next iteration's request even goes out, so only the first 428 in the
+ * loop can ever show the dialog. If the user declines it,
+ * {@link RemoteOpenCancelled} aborts the whole batch immediately rather than
+ * continuing to the next image.
+ * @param {import('./api.js').CpsbOpenRequest[]} bodies
+ */
+export async function openBatch(bodies) {
+  let opened = 0
+  for (const [i, body] of bodies.entries()) {
+    try {
+      await openWithRemoteConfirm(body)
+      opened++
+    } catch (error) {
+      if (error instanceof RemoteOpenCancelled) break
+      if (error instanceof api.CpsbApiError && error.status === 409) {
+        try {
+          await openWithRemoteConfirm({ ...body, mode: 'original' })
+          opened++
+          continue
+        } catch (retryError) {
+          if (retryError instanceof RemoteOpenCancelled) break
+          api.warn('batch re-open (original) failed', retryError)
+        }
+      } else {
+        api.warn('batch open failed for image', i, error)
+      }
+    }
+  }
+  const count = bodies.length
+  const failed = count - opened
+  ui.showToast({
+    severity: failed > 0 ? 'warn' : 'info',
+    summary: `Opening ${opened} of ${count} images in Photoshop…`,
+    detail: failed > 0 ? `${failed} could not be opened — see console for details.` : undefined
+  })
 }
 
 /**

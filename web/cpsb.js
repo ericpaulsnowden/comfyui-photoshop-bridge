@@ -26,6 +26,7 @@ import * as loadpsd from './cpsb/loadpsd.js'
 import * as compose from './cpsb/compose.js'
 import * as annotate from './cpsb/annotate.js'
 import * as live from './cpsb/live.js'
+import * as openMedia from './cpsb/open_media.js'
 import * as ui from './cpsb/ui.js'
 import { SETTINGS } from './cpsb/settings.js'
 
@@ -158,7 +159,8 @@ app.registerExtension({
   /**
    * Fires once, after ComfyUI has finished starting up. Wires the
    * `cpsb.updated` paste-back handler, the node-badge event subscriptions,
-   * the `cpsb.compose_written` "Written: ..." handler (compose.js), the
+   * the `cpsb.compose_written` "Written: ..." handler (compose.js), "Open in
+   * Photoshop" on images outside the graph (open_media.js), the
    * sidebar gallery tab, and seeds the client-side handoff cache from
    * `GET /cpsb/status`.
    */
@@ -167,6 +169,7 @@ app.registerExtension({
     safely('badges.init', () => badges.init())
     safely('compose.init', () => compose.init())
     safely('live.init', () => live.init())
+    safely('openMedia.init', () => openMedia.init())
     safely('gallery.registerGalleryTab', () => gallery.registerGalleryTab())
     safely('state.initState', () => state.initState())
     // Piggybacks on the same (idempotent — see state.js) initState() call

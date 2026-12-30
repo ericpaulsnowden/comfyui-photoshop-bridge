@@ -245,20 +245,21 @@ export function workflowMatches(candidateName) {
  * node-shape concerns (no `node.imgs`/widget access, no `loadpsd.js`/
  * `compose.js` imports — importing the latter here would in fact create a
  * cycle, since `compose.js` already imports this module), so the
- * source-identity gate lives in the one current caller instead: see
- * `menu.js`'s `activeHandoffMatchesNode`, applied immediately after this
- * function's result before it's allowed to switch the context menu to the
- * "Edit Original / Start Fresh" submenu. Add the same gate at any future
- * call site that offers to re-open "the same" file based on this lookup.
+ * source-identity gate is the caller's *matches*: see `menu.js`'s
+ * `activeHandoffMatches`. It filters the candidates rather than judging the
+ * newest one, because a node showing a batch has one handoff per image. Pass
+ * one at any future call site that offers to re-open "the same" file.
  * @param {string} nodeId
+ * @param {(meta: import('./api.js').CpsbHandoffMeta) => boolean} [matches]
  * @returns {import('./api.js').CpsbHandoffMeta | undefined}
  */
-export function getActiveHandoffForNode(nodeId) {
+export function getActiveHandoffForNode(nodeId, matches = () => true) {
   let best
   for (const meta of handoffsById.values()) {
     if (meta.origin_node_id !== nodeId) continue
     if (!ACTIVE_STATUSES.has(meta.status)) continue
     if (!workflowMatches(meta.workflow_name)) continue
+    if (!matches(meta)) continue
     if (!best || meta.created_ts > best.created_ts) best = meta
   }
   return best
