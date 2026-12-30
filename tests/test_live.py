@@ -171,7 +171,7 @@ print(len(mod.NODE_CLASS_MAPPINGS))
             text=True,
         )
         assert result.returncode == 0, result.stderr
-        assert result.stdout.strip() == "11", result.stdout
+        assert result.stdout.strip() == "13", result.stdout
 
     def test_routes_import_without_watchdog(self):
         """`cpsb.routes` is the module that used to hard-import the watcher."""

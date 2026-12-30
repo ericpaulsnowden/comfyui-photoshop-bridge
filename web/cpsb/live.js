@@ -38,7 +38,8 @@
  *
  * REFINE (refine pass R2, `cpsb.refine`): a Refine click runs the graph's
  * muted refine branch exactly once — un-mute every muted
- * `PhotoshopRefineSource` (remembering each node's ORIGINAL mode), queue one
+ * `PhotoshopRefineSource` and, when its whole branch is muted, the rest of the
+ * branch (remembering each node's ORIGINAL mode), queue one
  * run, and when that queue drains restore the modes and resume the live
  * loop. While refining, live triggers set `trailing` instead of queueing
  * (Eric's auto-pause decision: the refine gets the GPU to itself; the newest
@@ -80,6 +81,7 @@ const REFINE_SOURCE_NODE_TYPE = 'PhotoshopRefineSource'
 
 /** litegraph node modes: 0 = ALWAYS (active), 2 = NEVER (muted). */
 const NODE_MODE_ALWAYS = 0
+const NODE_MODE_NEVER = 2
 
 /**
  * The `app.queuePrompt` calls we made that have not settled yet (resolved,
@@ -104,7 +106,7 @@ let queueSeenBusy = false
  * streaming and the trailing state renders on resume). */
 let refining = false
 
-/** The Refine Source nodes this refine un-muted, with their original modes,
+/** The refine branch nodes this refine un-muted, with their original modes,
  * so the re-mute restores EXACTLY what the user had (muted vs bypassed).
  * @type {{node: any, mode: number}[]} */
 let unmutedRefineNodes = []
@@ -263,8 +265,39 @@ function collectRefineSources(graph = app.graph, depth = 0) {
 }
 
 /**
+ * The muted nodes to switch on together with *source*: everything downstream
+ * of it, when that whole branch is muted. A branch muted only at its source
+ * makes ComfyUI report "Required input missing" for the next node on every
+ * single run, so the bundled workflows mute all of it.
+ *
+ * If anything downstream is active, the branch relies on its muted source
+ * alone (how the workflows shipped up to 0.5.101), so a muted node further
+ * down is one the user switched off: nothing is returned and it stays off.
+ * @param {any} source
+ * @returns {any[]}
+ */
+function mutedBranch(source) {
+  const seen = new Set()
+  const pending = [source]
+  while (pending.length) {
+    const node = pending.pop()
+    for (let slot = 0; slot < (node.outputs?.length ?? 0); slot++) {
+      for (const next of node.getOutputNodes?.(slot) ?? []) {
+        if (next === source || seen.has(next)) continue
+        seen.add(next)
+        pending.push(next)
+      }
+    }
+  }
+  const branch = [...seen]
+  if (branch.some((node) => (node.mode ?? NODE_MODE_ALWAYS) === NODE_MODE_ALWAYS)) return []
+  return branch.filter((node) => node.mode === NODE_MODE_NEVER)
+}
+
+/**
  * A Refine click's upload completed (`cpsb.refine`): run the refine branch
- * exactly once — un-mute every muted `PhotoshopRefineSource`, queue ONE run,
+ * exactly once — un-mute every muted `PhotoshopRefineSource` (and the rest of
+ * its branch, see {@link mutedBranch}), queue ONE run,
  * and let {@link onComfyStatus} re-mute + resume the live loop when the
  * queue drains. Deliberately NOT gated on {@link isArmed}: a refine is an
  * explicit user action and must work even with `auto_queue` Off or no Live
@@ -283,7 +316,8 @@ function onRefineRequest() {
     return
   }
   try {
-    for (const node of sources) {
+    // A Set: two sources may feed one branch.
+    for (const node of new Set(sources.flatMap((source) => [source, ...mutedBranch(source)]))) {
       const mode = node.mode ?? NODE_MODE_ALWAYS
       if (mode !== NODE_MODE_ALWAYS) {
         unmutedRefineNodes.push({ node, mode })

@@ -789,7 +789,8 @@ research/research-annotate-node.md retain the design if ever revisited.
   the slot server-side at execute time.
 - `"cpsb.refine"` — a Refine click's canvas upload completed (refine pass R2):
   `{"request_id": 3}`. The frontend live loop (§8) un-mutes the graph's
-  `PhotoshopRefineSource` node(s), queues exactly ONE run, re-mutes them when the queue
+  `PhotoshopRefineSource` node(s) and their muted branch, queues exactly ONE run,
+  re-mutes them when the queue
   drains — or at once if the queue request itself fails (§8 "Refine recovery") — and
   pauses the live auto-queue for the duration (strokes keep streaming; trailing state
   renders on resume).
@@ -1464,7 +1465,7 @@ Photoshop has its own control saying so.** There is no global setting.
 
 ### 6f. Live Rendering nodes (realtime drawing M1–M3)
 
-All six nodes in this section are registered under
+All eight nodes in this section are registered under
 `CATEGORY = "Photoshop Bridge/Live Rendering (requires Photoshop)"` — the third and last
 node-browser bucket, alongside §6's `Photoshop Bridge/Handoffs` and
 `Photoshop Bridge/Handoffs (requires Photoshop)`. The `(requires Photoshop)` suffix is
@@ -1515,8 +1516,35 @@ plugin is connected or no frame has streamed yet.
   is connected. That keeps the ComfyUI-only path working (type in the node) while the
   plugin makes it *better* (type in the panel, re-renders live). `IS_CHANGED` returns the
   streamed panel text (or `"no-live-prompt"`), so a panel edit busts the cache; the
-  widget's own value is diffed natively by ComfyUI.
-- **`PhotoshopLiveCreativity`** (same module): a `FLOAT` output for the KSampler's
+  widget's own value is diffed natively by ComfyUI. The optional `preset` input
+  (`PHOTOSHOP_LIVE_PRESET`, from `PhotoshopLiveModel` below) words the prompt for the model:
+  with the FLUX.2 klein preset it becomes an instruction to finish the drawing; any other
+  preset, or nothing connected, leaves it unchanged.
+- **`PhotoshopLiveModel`** (`cpsb/live_presets.py`): `preset` + `model_file` → `MODEL`,
+  `CLIP`, `VAE` and `preset` (`PHOTOSHOP_LIVE_PRESET`, the preset's name). Loads the files
+  with ComfyUI's own loader nodes, found by file name in any subfolder. Preset names are
+  saved in workflows, so they are as binding as node ids:
+
+  | Preset | Files (first name accepted) | Recipe |
+  |---|---|---|
+  | `FLUX.2 klein 4B` | `flux-2-klein-4b-fp8` (`diffusion_models`), `qwen_3_4b` (`text_encoders`), `flux2-vae` (`vae`) | `euler`, FLUX.2 schedule, 4 steps, CFG 1, drawing as `reference_latents` |
+  | `SDXL Lightning (4-step)` | `sdxl_lightning_4step` (`checkpoints`) | `euler`, `sgm_uniform`, 4 steps, CFG 1 |
+  | `SD1.5 LCM` | `DreamShaper8_LCM` (`checkpoints`) | `lcm`, `sgm_uniform`, 4 steps, CFG 2 |
+
+  `model_file` replaces the preset's model with the user's own few-step model of the same
+  family. Missing files raise one error naming every file, its folder and its link; an own
+  file from the wrong folder raises too, and one without a few-step word in its name logs a
+  warning. NOT Tier-2-gated.
+- **`PhotoshopLiveSampler`** (same module): takes `KSampler`'s place, `LATENT` in and out,
+  with the recipe of the connected `preset` instead of sampler/scheduler/CFG widgets.
+  `steps` 0 means the preset's own. Raises when the model is not of the preset's family.
+  `denoise` means what it does in `KSampler` for the Stable Diffusion presets. For FLUX.2
+  klein it is the point on the model's own schedule where sampling starts from the drawing:
+  1.0 equals ComfyUI's stock klein edit recipe, and the reference is always on. That
+  schedule is steep (at 768×512, denoise 0.4 already starts at 84% noise), so the same
+  number changes the picture more than it does on SD1.5. NOT Tier-2-gated. Text encoding is
+  left to `CLIPTextEncode` so that ComfyUI caches it: a stroke never runs the text encoder.
+- **`PhotoshopLiveCreativity`** (same module as the prompt node): a `FLOAT` output for the KSampler's
   `denoise` input (drag onto the socket — no "convert to input" step). The preview panel's Creativity control
   (**Low/Medium/High** buttons — a continuous slider was too granular to read) streams
   `0.0..1.0` (`live_creativity`, §3) — the levels land on the band's min/mid/max; the node
@@ -1559,10 +1587,11 @@ plugin is connected or no frame has streamed yet.
   both, BOTH missing → interrupt with an actionable log. NOT Tier-2-gated. `IS_CHANGED`
   keys on `(request_id, render_seq, canvas_seq)` so each Refine click — or a new render
   under a manual re-queue — runs the branch exactly once, and an unchanged state is
-  cached. **Mute this node to disarm the refine branch**: ComfyUI prunes a muted node's
-  dependent subtree from execution (verified on the test rig against ComfyUI 0.28.0,
-  2026-07-24 — the queue succeeds, the branch is skipped, nothing errors), and the
-  frontend live loop un-mutes it for exactly one queue per `cpsb.refine`.
+  cached. **Mute the whole refine branch to disarm it** (this node and everything after
+  it): the frontend live loop un-mutes it for exactly one queue per `cpsb.refine`. Muting
+  only this node also keeps the branch from running, but current ComfyUI (seen on 0.50.0)
+  then shows a "Required input missing" error for the node after it on every run. Both
+  forms work with the Refine button (§8).
 - **`PhotoshopAddLayer`** (refine pass R1, same module): routes a result STRAIGHT into
   the current Photoshop document as a layer — Eric's "the workflow decides" routing: end
   a refine chain in `PhotoshopLivePreview` for the pane, in THIS node for a document
@@ -1678,7 +1707,8 @@ useless to someone sitting elsewhere but legitimate for VNC/dual-screen setups.
   rendered. Deliberately event-driven, not Auto-Queue "Instant" (which still works, via
   IS_CHANGED caching, but busy-loops). **Refine (R2, `cpsb.refine`):** a Refine click
   runs the graph's muted refine branch exactly once — un-mute every muted
-  `PhotoshopRefineSource` (remembering each node's ORIGINAL mode), queue one run, and
+  `PhotoshopRefineSource`, plus every muted node downstream of it if none of them is
+  active (remembering each node's ORIGINAL mode), queue one run, and
   when that queue drains restore the modes and resume. While refining, live triggers set
   `trailing` instead of queueing (the auto-pause decision: the refine owns the GPU;
   strokes keep streaming and the newest state renders on resume). NOT gated on arming —

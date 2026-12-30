@@ -1,6 +1,6 @@
 # Example workflows
 
-Eight workflows, simplest first. **Every one of them is annotated on the canvas** —
+Nine workflows, simplest first. **Every one of them is annotated on the canvas** —
 drag the `.json` in, read the yellow notes, and you shouldn't need this page at
 all. This is here for picking which one to open.
 
@@ -20,6 +20,7 @@ drag the `.json` onto the ComfyUI canvas.
 | 6 | [`run-photoshop-action.json`](#6-run-photoshop-actionjson) | **yes** | **required** | none |
 | 7 | [`annotate-qwen-image-edit.json`](#7-annotate-qwen-image-editjson) | **yes** | optional | Qwen-Image-Edit (multi-GB) |
 | 8 | [`live_drawing_lcm.json`](#8-live_drawing_lcmjson) | **yes** | **required** | a fast few-step checkpoint |
+| 9 | [`live_drawing_klein.json`](#9-live_drawing_kleinjson) | **yes** | **required** | FLUX.2 klein 4B (about 12.5 GB), or an SDXL / SD1.5 fast checkpoint |
 
 ---
 
@@ -188,3 +189,19 @@ the panel's REFINE button fires.
   panel (Plugins → ComfyUI for Photoshop → ComfyUI). Prompt and Creativity are driven
   from the *ComfyUI Preview* panel, not from the graph — you never have to edit
   this workflow to change them.
+
+## 9. `live_drawing_klein.json`
+
+**The realtime one, with one setting.** The same loop as number 8, but the
+model, sampler, steps, CFG and prompt wording all come from the preset you pick
+in **Photoshop Live Model**. Start here if you just want to draw.
+
+- **Needs:** Photoshop and the panel plugin, plus the files of one preset. It
+  ships set to **FLUX.2 klein 4B**; the yellow note links its three files. Pick
+  **SDXL Lightning** or **SD1.5 LCM** instead and nothing else has to change
+  except the panel's Capture Size (1024 and 512).
+- **Expect:** if a file is missing, an error that names the file, its folder and
+  its link.
+- **Shows:** **Photoshop Live Sampler** in place of a KSampler, and Creativity
+  driving an *edit* model: klein always sees your drawing as a reference, and
+  Creativity decides how much of it the picture also starts from.

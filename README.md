@@ -41,7 +41,7 @@ Right-clicking any image and choosing **Open in Photoshop** is the core action, 
 |---|---|
 | **Handoffs** | Runs entirely on the ComfyUI machine — **Photoshop not required at all**: Load PSD, Compose Layers to PSD. |
 | **Handoffs (requires Photoshop)** | Needs Photoshop installed to do its job: Edit in Photoshop, Annotate for Edit, Run Photoshop Action. |
-| **Live Rendering (requires Photoshop)** | The live drawing loop and refine pass — the six `Photoshop Live…` / refine nodes. The loop as a whole needs the plugin (Live Canvas captures your canvas); a few of its helper nodes fall back to their own widgets, as each node's own section notes. |
+| **Live Rendering (requires Photoshop)** | The live drawing loop and refine pass — the eight `Photoshop Live…` / refine nodes. The loop as a whole needs the plugin (Live Canvas captures your canvas); a few of its helper nodes fall back to their own widgets, as each node's own section notes. |
 
 ### Edit in Photoshop
 
@@ -108,11 +108,23 @@ A **CAPTURE SIZE** control in the main panel (512 / 768 / 1024, persisted) sets 
 
 Outputs a `STRING` to wire into a `CLIPTextEncode`'s `text` input, so you can **type your prompt in Photoshop** instead of the graph. The **PROMPT** box lives in the ComfyUI Preview panel, right under the render it affects; edits re-render live. Prompts **persist per document** — reopen a file and its prompt comes back, and settings never leak between files.
 
+### Photoshop Live Model
+
+> **Plugin: not needed.**
+
+Loads a model that is fast enough for realtime drawing, from one **`preset`** choice: **FLUX.2 klein 4B**, **SDXL Lightning (4-step)** or **SD1.5 LCM**. Outputs MODEL, CLIP, VAE and `preset`. Wire `preset` into **Photoshop Live Sampler** and **Photoshop Live Prompt** and they follow the model. If a file is missing, the error names it, its folder and its download link. **`model_file`** swaps in your own few-step model of the same family.
+
+### Photoshop Live Sampler
+
+> **Plugin: not needed.**
+
+Use it in place of a KSampler: the sampler, scheduler, steps and CFG come from the preset, so there is nothing to retune when you switch models. Wire **Photoshop Live Creativity** into `denoise`. `steps` 0 means the preset's own count. With FLUX.2 klein the drawing also goes to the model as a reference. If the connected model doesn't match the preset, it stops and says so instead of rendering mush.
+
 ### Photoshop Live Creativity
 
 > **Plugin: not needed** — falls back to its own widgets.
 
-Outputs a `FLOAT` for the KSampler's `denoise` input, driven by a **Low / Medium / High** control in the preview panel: low hugs your drawing, high reinterprets it. Because the same denoise behaves very differently at 512 vs 1024 depending on your model, the band those levels map onto is a **CREATIVITY RANGE** setting in the main panel (Subtle / Balanced / Bold) **remembered per capture size** — and the preview panel always names the exact denoise each level currently means.
+Outputs a `FLOAT` for the `denoise` input of a KSampler or **Photoshop Live Sampler**, driven by a **Low / Medium / High** control in the preview panel: low hugs your drawing, high reinterprets it. Because the same denoise behaves very differently at 512 vs 1024 depending on your model, the band those levels map onto is a **CREATIVITY RANGE** setting in the main panel (Subtle / Balanced / Bold) **remembered per capture size** — and the preview panel always names the exact denoise each level currently means.
 
 ### Photoshop Live Preview
 
@@ -126,7 +138,7 @@ The output side of the live loop: wire your rendered IMAGE here and each result 
 
 The input side of the **refine pass**. Two IMAGE outputs, and your refine workflow wires whichever it wants: **`render`** (the last live render, at full quality — "refine exactly what I saw") and **`canvas`** (a full-resolution capture of your document, sent when you click Refine — a higher quality ceiling, though composition can drift). Either one missing falls back to the other, so every wiring shape works.
 
-**Mute this node to disarm the refine branch** — ComfyUI skips its whole downstream chain, so an expensive refine never runs per-stroke. Clicking **Refine** in the panel un-mutes it for exactly one run, then re-mutes it.
+**Mute the whole refine branch to disarm it** (this node and everything after it), so an expensive refine never runs per-stroke. Clicking **Refine** in the panel un-mutes the branch for exactly one run, then re-mutes it.
 
 ### Photoshop Add Layer
 
@@ -150,9 +162,23 @@ your .psd ─▶ Load PSD ─LAYERS▶ (rearrange / process / generate) ─LAYER
 
 ## Realtime drawing: draw in Photoshop, watch it re-render
 
-The four `Live` nodes plus the refine pass make one loop: **draw → see an AI render in a panel beside your canvas → steer it with a prompt and a creativity dial → refine the good one at high quality → drop it into your document as a layer.** All of it without leaving Photoshop.
+The `Live` nodes plus the refine pass make one loop: **draw → see an AI render in a panel beside your canvas → steer it with a prompt and a creativity dial → refine the good one at high quality → drop it into your document as a layer.** All of it without leaving Photoshop.
 
-A ready-made workflow ships in [`examples/live_drawing_lcm.json`](examples/live_drawing_lcm.json) — drop it in, point the checkpoint at a fast model, and draw.
+**Start with [`examples/live_drawing_klein.json`](examples/live_drawing_klein.json).** Drop it in, pick a preset in **Photoshop Live Model**, and draw. Sampler, scheduler, steps, CFG and prompt wording all follow that one choice:
+
+| Preset | Capture Size | Download |
+|---|---|---|
+| **FLUX.2 klein 4B**: the newest; its maker says about 13 GB of VRAM | 768 | three files, about 12.5 GB (linked in the workflow) |
+| **SDXL Lightning (4-step)** | 1024 | `sdxl_lightning_4step.safetensors`, 6.9 GB |
+| **SD1.5 LCM**: the lightest | 512 | `DreamShaper8_LCM.safetensors`, 2.1 GB |
+
+If a file is missing, the error names it, its folder and its link. To use your own fast checkpoint, pick the preset of the same family and choose your file in `model_file`.
+
+**What Creativity does with klein.** klein is an edit model: it always sees your drawing as a reference. **Low** also starts from your drawing's shapes and colors; **High** starts nearly from scratch and relies on the reference. Write what the picture should *be* ("a red fox in snow, oil painting"); the preset adds the instruction to finish the drawing.
+
+### Setting the sampler yourself
+
+[`examples/live_drawing_lcm.json`](examples/live_drawing_lcm.json) is the same loop with an ordinary checkpoint loader and KSampler, if you want every setting in your own hands.
 
 **Pick the right model — this is the one setup mistake that breaks everything.** The bundled settings (`lcm` sampler, 4 steps, CFG 2) only behave on a **few-step model**. A plain checkpoint (SD1.5 base, SDXL base, DreamShaper/Juggernaut with no LCM/Turbo/Lightning/Hyper in the name) barely denoises at 4 steps — which is exactly the "the output looks 99% like my drawing and the prompt does nothing" trap.
 
@@ -163,7 +189,7 @@ A ready-made workflow ships in [`examples/live_drawing_lcm.json`](examples/live_
 
 Expect about a second from stroke to re-render on a strong GPU: live iteration, not 30fps video. The seed is fixed on purpose, so only your drawing and your prompt change the output.
 
-**The refine pass** turns a good live render into a finished one. Click **Refine** on the render (hover it in the preview panel) and the workflow's refine branch runs **once** at high quality — pausing live re-renders while it works — then delivers the result wherever you wired it: back to the preview pane (**Live Preview**), straight into your document as a layer (**Add Layer**), or both. If the queue request for the Refine run fails outright, the refine branch is re-muted and live re-rendering resumes straight away instead of staying paused. Prefer to drive it yourself? Un-mute **Refine Source** and press Queue in ComfyUI, no plugin required.
+**The refine pass** turns a good live render into a finished one. Click **Refine** on the render (hover it in the preview panel) and the workflow's refine branch runs **once** at high quality — pausing live re-renders while it works — then delivers the result wherever you wired it: back to the preview pane (**Live Preview**), straight into your document as a layer (**Add Layer**), or both. If the queue request for the Refine run fails outright, the refine branch is re-muted and live re-rendering resumes straight away instead of staying paused. Prefer to drive it yourself? Un-mute the refine branch and press Queue in ComfyUI, no plugin required.
 
 ## Beyond the nodes
 
