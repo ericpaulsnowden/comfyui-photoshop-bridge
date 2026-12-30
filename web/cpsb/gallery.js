@@ -291,6 +291,31 @@ async function cancelHandoffCard(meta) {
   }
 }
 
+/** Where a card without a node came from, by origin kind. */
+const NODELESS_ORIGINS = { asset: 'Image', manual_send: 'Photoshop' }
+
+/**
+ * A card's name: its workflow's, or for an image with no workflow behind it
+ * the image's own ("Background (layer)", "ComfyUI_00042_.png"). Only for
+ * those: bridge_node/annotate/action handoffs ALSO have an empty
+ * workflow_name (no saved-workflow concept reaches bare node execution), but
+ * their source.filename is an internal placeholder ("annotate_17.png").
+ * @param {import('./api.js').CpsbHandoffMeta} meta
+ * @returns {string | undefined}
+ */
+function cardTitle(meta) {
+  if (meta.workflow_name) return meta.workflow_name
+  return NODELESS_ORIGINS[meta.origin_kind] ? meta.source?.filename : undefined
+}
+
+/**
+ * @param {import('./api.js').CpsbHandoffMeta} meta
+ * @returns {string} "Node 17", or for a card without a node, what it came from.
+ */
+function describeOrigin(meta) {
+  return NODELESS_ORIGINS[meta.origin_kind] ?? `Node ${meta.origin_node_id}`
+}
+
 /**
  * "Remove from list" — the {@link cardCapabilities}.remove action, now
  * offered on every card (PROTOCOL.md §8). Always ends with
@@ -316,14 +341,13 @@ async function cancelHandoffCard(meta) {
  * @param {CpsbCardCapabilities} capabilities
  */
 async function removeFromList(meta, capabilities) {
-  const name = meta.workflow_name || 'this entry'
+  const name = cardTitle(meta) || 'this entry'
   const confirmed = await ui.confirmDialog({
     title: 'Remove from the Photoshop Edits list?',
     message: capabilities.removeCancelsFirst
-      ? `This stops the current Photoshop edit for "${name}" (node ` +
-        `${meta.origin_node_id}) and removes it from the list. Your images ` +
-        'and workflow are untouched.'
-      : `This removes "${name}" (node ${meta.origin_node_id}) from the list ` +
+      ? `This stops the current Photoshop edit for "${name}" (${describeOrigin(meta)}) ` +
+        'and removes it from the list. Your images and workflow are untouched.'
+      : `This removes "${name}" (${describeOrigin(meta)}) from the list ` +
         'and stops watching it for further edits. Your images and workflow ' +
         'are untouched.'
   })
@@ -580,20 +604,7 @@ function buildCard(meta) {
     children: [
       ui.el('span', {
         className: 'cpsb-card-title',
-        // A manual_send card (pushed FROM Photoshop, 2026-07-23) has no
-        // workflow at all -- `source.filename` carries what was actually
-        // sent instead ("Background (layer)"), which reads far better than
-        // the generic "Untitled workflow" fallback. Scoped strictly to
-        // manual_send: bridge_node/annotate/action handoffs ALSO have an
-        // empty workflow_name (their own _create_handoff always passes
-        // workflow_name="", no saved-workflow concept reaches bare node
-        // execution), but their source.filename is an internal placeholder
-        // ("annotate_17.png") that would read WORSE than "Untitled
-        // workflow" if shown here — this must not touch those.
-        text:
-          meta.workflow_name ||
-          (meta.origin_kind === 'manual_send' ? meta.source?.filename : null) ||
-          'Untitled workflow'
+        text: cardTitle(meta) || 'Untitled workflow'
       }),
       buildStatusChip(meta)
     ]
@@ -601,7 +612,7 @@ function buildCard(meta) {
 
   const metaLine = ui.el('div', {
     className: 'cpsb-card-meta',
-    text: `Node ${meta.origin_node_id} · ${ui.formatRelativeTime(meta.updated_ts)}`
+    text: `${describeOrigin(meta)} · ${ui.formatRelativeTime(meta.updated_ts)}`
   })
 
   // Assembled strictly from the cardCapabilities table — see its doc for
@@ -873,7 +884,7 @@ function rebuild() {
       rootEl.appendChild(
         ui.el('div', {
           className: 'cpsb-gallery-empty',
-          text: 'No Photoshop round trips yet. Right-click an image on any node to get started.'
+          text: 'No Photoshop round trips yet. Right-click any image in ComfyUI to get started.'
         })
       )
       return

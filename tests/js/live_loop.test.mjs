@@ -352,3 +352,41 @@ test('a rejected refine enqueue while an earlier live job still runs leaves the 
   h.status(0) // the earlier job drains
   assert.equal(h.calls, 3, 'the drain fires the owed run')
 })
+
+/**
+ * Hangs a chain of nodes with the given modes off the muted Refine Source.
+ * @param {any} h
+ * @param {number[]} chainModes
+ * @returns {any[]} the chain's nodes
+ */
+function addBranch(h, chainModes) {
+  const chain = chainModes.map((mode) => makeNode('SomeNode', mode))
+  const all = [h.mutedSource, ...chain]
+  all.forEach((node, i) => {
+    node.outputs = [{}]
+    node.getOutputNodes = () => (all[i + 1] ? [all[i + 1]] : null)
+  })
+  return chain
+}
+
+test('a fully muted refine branch is un-muted as a whole, then restored on drain', async () => {
+  const h = await setup()
+  const chain = addBranch(h, [NEVER, BYPASS, NEVER])
+  h.refine()
+  assert.equal(h.mutedSource.mode, ALWAYS)
+  // A bypassed step stays bypassed: that is how one step is left out.
+  assert.deepEqual(chain.map((n) => n.mode), [ALWAYS, BYPASS, ALWAYS])
+  await flush()
+  h.status(1)
+  h.status(0)
+  assert.equal(h.mutedSource.mode, NEVER)
+  assert.deepEqual(chain.map((n) => n.mode), [NEVER, BYPASS, NEVER])
+})
+
+test('in a branch muted only at its source, a node the user muted stays muted', async () => {
+  const h = await setup()
+  const chain = addBranch(h, [ALWAYS, NEVER])
+  h.refine()
+  assert.equal(h.mutedSource.mode, ALWAYS)
+  assert.deepEqual(chain.map((n) => n.mode), [ALWAYS, NEVER])
+})

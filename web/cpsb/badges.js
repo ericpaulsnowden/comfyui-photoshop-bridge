@@ -661,9 +661,21 @@ function clearBadgeFor(nodeId, handoffId) {
 }
 
 /**
+ * An image opened without a node (`origin_kind: "asset"`, PROTOCOL.md §2) has
+ * nothing to draw a badge on, and one kept for it would only keep the repaint
+ * timer running.
+ * @param {string} nodeId
+ * @returns {boolean}
+ */
+function hasNoNode(nodeId) {
+  return String(nodeId).startsWith('asset:')
+}
+
+/**
  * @param {import('./api.js').CpsbStatusEvent} detail
  */
 function notifyStatus({ origin_node_id: nodeId, handoff_id: handoffId, status, plugin_doc_open }) {
+  if (hasNoNode(nodeId)) return
   if (status === 'editing') {
     if (plugin_doc_open === false) {
       // The Tier-2 plugin reported this handoff's DOCUMENT CLOSED
@@ -725,7 +737,7 @@ function reconcileWithState() {
   for (const meta of state.getAllHandoffs()) {
     const nodeId = String(meta.origin_node_id)
     if (meta.status !== 'editing' || meta.plugin_doc_open === false) continue
-    if (badgesByNode.has(nodeId)) continue
+    if (hasNoNode(nodeId) || badgesByNode.has(nodeId)) continue
     // Node ids are only unique within one workflow; state notifies on a
     // workflow switch, so the next reconcile adds the new workflow's badges.
     if (!state.workflowMatches(meta.workflow_name)) continue

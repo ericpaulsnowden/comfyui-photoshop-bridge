@@ -33,7 +33,9 @@ logger = logging.getLogger("cpsb")
 HandoffStatus = Literal[
     "pending", "editing", "edited", "cancelled", "discarded", "superseded", "error"
 ]
-OriginKind = Literal["load_image", "terminal_output", "bridge_node", "load_psd", "manual_send"]
+OriginKind = Literal[
+    "load_image", "terminal_output", "bridge_node", "load_psd", "manual_send", "asset"
+]
 Fidelity = Literal["composite", "recomposite", "plugin"]
 
 #: A handoff's save-trigger policy (product-owner requirement 2026-07-18):
@@ -757,8 +759,19 @@ class HandoffManager:
             meta = self._handoffs.get(handoff_id)
             return HandoffMeta.from_dict(meta.to_dict()) if meta is not None else None
 
+    def is_edit_of(self, meta: HandoffMeta, image: SourceRef) -> bool:
+        """Whether *image* is one of *meta*'s own returned edits.
+
+        After a round trip the origin node shows the latest edit, not the
+        original source, so "the image the node shows" can be either.
+        """
+        return (
+            image.type == "input"
+            and image.subfolder == f"{self.managed_dir_for(meta)}/{meta.handoff_id}"
+        )
+
     def find_active_for_node(
-        self, origin_node_id: str, workflow_name: str = ""
+        self, origin_node_id: str, workflow_name: str = "", image: SourceRef | None = None
     ) -> HandoffMeta | None:
         """The most recent handoff still in :data:`ACTIVE_STATUSES` for this node.
 
@@ -770,6 +783,10 @@ class HandoffManager:
         know a workflow name (unsaved workflows), and bridge-node handoffs
         never record one (their identity is guarded by ``source_hash``
         instead).
+
+        *image* narrows the lookup to handoffs of that one image (its source,
+        or an edit of it). For a node that shows several images, each with a
+        Photoshop document of its own (PROTOCOL.md §2).
         """
         with self._lock:
             candidates = [
@@ -782,6 +799,7 @@ class HandoffManager:
                     or not meta.workflow_name
                     or meta.workflow_name == workflow_name
                 )
+                and (image is None or meta.source == image or self.is_edit_of(meta, image))
             ]
             if not candidates:
                 return None
@@ -1236,7 +1254,7 @@ class HandoffManager:
 
         sibling = None
         if (
-            meta.origin_kind == "terminal_output"
+            meta.origin_kind in ("terminal_output", "asset")
             and meta.source.type == "output"
             and self._ctx.settings.get("sibling_outputs", True)
         ):

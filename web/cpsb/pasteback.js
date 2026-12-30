@@ -31,6 +31,7 @@
 
 import { app } from '../../../scripts/app.js'
 import * as api from './api.js'
+import { nodeOutputKey, sameRef } from './image_refs.js'
 import * as state from './state.js'
 import * as ui from './ui.js'
 
@@ -64,7 +65,14 @@ export function getNodeByIdFlexible(id) {
   if (direct) return direct
   if (typeof id === 'string' && id.trim() !== '') {
     const numeric = Number(id)
-    if (Number.isFinite(numeric)) return graph.getNodeById(numeric) ?? null
+    const found = Number.isFinite(numeric) ? graph.getNodeById(numeric) : null
+    if (found) return found
+  }
+  // A node inside a subgraph: ComfyUI keeps node ids unique across the
+  // workflow's subgraphs, which are all listed on the root graph.
+  for (const subgraph of graph.subgraphs?.values?.() ?? []) {
+    const inner = subgraph.getNodeById?.(id)
+    if (inner) return inner
   }
   return null
 }
@@ -82,21 +90,6 @@ export function getNodeByIdFlexible(id) {
 export function getNodeForHandoff(meta) {
   if (!meta || !state.workflowMatches(meta.workflow_name)) return null
   return getNodeByIdFlexible(meta.origin_node_id)
-}
-
-/**
- * @param {import('./api.js').CpsbImageRef | null | undefined} a
- * @param {import('./api.js').CpsbImageRef | null | undefined} b
- * @returns {boolean}
- */
-function sameImageRef(a, b) {
-  return (
-    !!a &&
-    !!b &&
-    a.filename === b.filename &&
-    (a.subfolder || '') === (b.subfolder || '') &&
-    (a.type || '') === (b.type || '')
-  )
 }
 
 /**
@@ -124,7 +117,7 @@ function findEditedSlot(node, editSubfolder, sourceRef) {
   for (let i = 0; i < node.imgs.length; i++) {
     const parsed = api.parseImageRef(node.imgs[i]?.src)
     if (!parsed) continue
-    if (sameImageRef(parsed, sourceRef) || (editSubfolder && parsed.subfolder === editSubfolder))
+    if (sameRef(parsed, sourceRef) || (editSubfolder && parsed.subfolder === editSubfolder))
       return i
   }
   return -1
@@ -149,14 +142,18 @@ function findImageWidget(node) {
  * slot is replaced — in `node.imgs` (with `imageIndex` moved to the replaced
  * slot) and in the matching `app.nodeOutputs` entry (preserving array length
  * and order) — so an edit returning to a batch SaveImage/Preview node never
- * clobbers the other N-1 previews. Only when no slot can be identified
- * (e.g. the node re-rendered with different images since the handoff was
- * opened) does it fall back to replacing the whole preview with the edit.
+ * clobbers the other N-1 previews. ComfyUI's Vue nodes leave `node.imgs`
+ * empty while a batch is shown as a grid, so the output entry is matched on
+ * its own, and replaced as a new object: that is what makes them redraw.
+ * Only when neither names the image (e.g. the node re-rendered with different
+ * images since the handoff was opened) does it fall back to replacing the
+ * whole preview with the edit — unless `keepNewer`, for a node whose newer
+ * images are results in their own right.
  * @param {import('../../../scripts/app.js').LGraphNode} node
  * @param {import('./api.js').CpsbImageRef} ref
- * @param {{handoffId?: string, sourceRef?: import('./api.js').CpsbImageRef | null}} [context]
+ * @param {{handoffId?: string, sourceRef?: import('./api.js').CpsbImageRef | null, keepNewer?: boolean}} [context]
  */
-function refreshNodePreview(node, ref, { handoffId, sourceRef } = {}) {
+function refreshNodePreview(node, ref, { handoffId, sourceRef, keepNewer = false } = {}) {
   const img = new Image()
   img.src = api.viewUrl(ref)
   const entry = { filename: ref.filename, subfolder: ref.subfolder, type: ref.type }
@@ -164,30 +161,31 @@ function refreshNodePreview(node, ref, { handoffId, sourceRef } = {}) {
   // from the triggering event/response payload (see findEditedSlot) — never
   // a hardcoded literal.
   const slot = handoffId ? findEditedSlot(node, ref.subfolder, sourceRef ?? null) : -1
+  const outputKey = nodeOutputKey(node)
+  const outputs = app.nodeOutputs?.[outputKey]
+  const shown = Array.isArray(outputs?.images) ? outputs.images : []
+  let outputIndex = handoffId
+    ? shown.findIndex(
+        (im) => im && (sameRef(im, sourceRef) || (im.subfolder || '') === ref.subfolder)
+      )
+    : -1
+  // Else the parallel index, when the two lists are congruent.
+  if (outputIndex < 0 && shown.length === node.imgs?.length) outputIndex = slot
 
+  if (slot < 0 && outputIndex < 0) {
+    if (keepNewer && (node.imgs?.length || shown.length)) return
+    node.imgs = [img]
+    node.imageIndex = 0
+    if (app.nodeOutputs) app.nodeOutputs[outputKey] = { images: [entry] }
+  }
   if (slot >= 0) {
     node.imgs[slot] = img
     node.imageIndex = slot
-    const outputs = app.nodeOutputs?.[String(node.id)]
-    if (outputs && Array.isArray(outputs.images)) {
-      // Prefer matching the entry by its own {filename, subfolder, type}
-      // fields (same predicate as findEditedSlot); fall back to the parallel
-      // index when the arrays are congruent.
-      const outIdx = outputs.images.findIndex(
-        (im) =>
-          im && (sameImageRef(im, sourceRef) || (im.subfolder || '') === ref.subfolder)
-      )
-      if (outIdx >= 0) {
-        outputs.images[outIdx] = entry
-      } else if (outputs.images.length === node.imgs.length) {
-        outputs.images[slot] = entry
-      }
-    }
-  } else {
-    node.imgs = [img]
-    node.imageIndex = 0
-    if (app.nodeOutputs) {
-      app.nodeOutputs[String(node.id)] = { images: [entry] }
+  }
+  if (outputIndex >= 0) {
+    app.nodeOutputs[outputKey] = {
+      ...outputs,
+      images: shown.map((im, i) => (i === outputIndex ? entry : im))
     }
   }
   node.graph?.setDirtyCanvas(true, false)
@@ -382,6 +380,24 @@ function handleMissingNode(ref) {
 }
 
 /**
+ * The toast for an edit that lands on no node's input.
+ * @param {import('./api.js').CpsbUpdatedEvent} payload
+ * @param {import('../../../scripts/app.js').LGraphNode | null} node - Where
+ * "Add as node" puts the new node, when there is an origin node.
+ */
+function announceEdit(payload, node) {
+  const ref = { filename: payload.filename, subfolder: payload.subfolder, type: payload.type }
+  ui.showActionToast({
+    summary: 'Edit received from Photoshop',
+    detail: payload.sibling_output
+      ? `Also saved as ${payload.sibling_output.filename} in the output folder.`
+      : 'It is in the Photoshop Edits gallery.',
+    actionLabel: 'Add as node',
+    onAction: () => addLoadImageNodeNear(node, ref)
+  })
+}
+
+/**
  * @param {import('./api.js').CpsbUpdatedEvent} payload
  */
 function handleTerminalOutput(payload) {
@@ -393,18 +409,9 @@ function handleTerminalOutput(payload) {
     return
   }
 
-  refreshNodePreview(node, ref, handoffContext(payload))
+  refreshNodePreview(node, ref, { ...handoffContext(payload), keepNewer: true })
 
-  const detail = payload.sibling_output
-    ? `Also saved as ${payload.sibling_output.filename} in the output folder.`
-    : undefined
-
-  ui.showActionToast({
-    summary: 'Edit received from Photoshop',
-    detail,
-    actionLabel: 'Add as node',
-    onAction: () => addLoadImageNodeNear(node, ref)
-  })
+  announceEdit(payload, node)
   // No auto-queue for terminal_output: nothing re-executable changed, and
   // the opt-in added node is unconnected by construction (PLAN.md §3).
 }
@@ -489,6 +496,11 @@ function handleUpdated(payload) {
           type: payload.type
         })
     })
+    return
+  }
+  if (payload.origin_kind === 'asset') {
+    // Opened from the assets panel or a viewer: no node, in any workflow.
+    announceEdit(payload, null)
     return
   }
   // The one place that decides whether this edit may touch the open graph.

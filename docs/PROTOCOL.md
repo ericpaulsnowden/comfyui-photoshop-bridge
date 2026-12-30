@@ -93,7 +93,7 @@ case; it is not a separate mechanism.
 {
   "handoff_id": "a1b2c3d4",
   "origin_node_id": "17",
-  "origin_kind": "load_image" | "terminal_output" | "bridge_node" | "load_psd" | "manual_send",
+  "origin_kind": "load_image" | "terminal_output" | "bridge_node" | "load_psd" | "manual_send" | "asset",
   "workflow_name": "my-workflow",
   "source_hash": "<sha256 hex of the original image's normalized PNG encoding>",
   "source": {"filename": "ComfyUI_00042_.png", "subfolder": "", "type": "output"},
@@ -154,6 +154,13 @@ Additional field semantics:
 - Active-handoff lookup (`mode:"new"` 409 check, "Edit Original" targeting) is scoped by
   `workflow_name` when both the request's and the candidate's names are non-empty; an
   empty name on either side is a wildcard (unsaved workflows, bridge handoffs).
+- One handoff per **image** (v0.5.102): a `terminal_output` node can show a whole batch,
+  so its lookup also matches the image (the handoff's `source`, or one of its own edits,
+  which is what the node shows after a round trip). Before, opening a second image of a
+  batch superseded the first, and saves in the first document were then refused.
+- `asset` handoffs (v0.5.102) have no node: `origin_node_id` is
+  `asset:<type>/<subfolder>/<filename>`, set by the server, and `workflow_name` is empty.
+  The file is the identity, in every workflow.
 
 ---
 
@@ -172,7 +179,9 @@ Create a handoff and open it in Photoshop. Body (JSON):
   "subfolder": "",
   "type": "output",              // "input" | "output" | "temp" — same triple as /view
   "origin_node_id": "17",         // graph node id as string
-  "origin_kind": "load_image",    // "load_image" | "terminal_output" | "bridge_node" | "load_psd" | "manual_send"
+  "origin_kind": "load_image",    // "load_image" | "terminal_output" | "bridge_node" | "load_psd" | "manual_send" | "asset"
+                                  // (asset: an image with no node behind it, e.g. from the
+                                  //  assets panel; origin_node_id is ignored and may be left out)
                                   // (manual_send bodies are only ever the gallery RE-opening a pushed
                                   //  card, mode:"original" — a push itself is created by §3's
                                   //  manual_push websocket message, never by this route)
@@ -181,8 +190,9 @@ Create a handoff and open it in Photoshop. Body (JSON):
 }
 ```
 
-- `mode:"new"`: no active handoff expected for this node. If one exists (status
-  `pending`/`editing`/`edited`), respond **409** with
+- `mode:"new"`: no active handoff expected for this image (§1). If one exists (status
+  `pending`/`editing`/`edited`) for the same pixels, or the request names one of that
+  handoff's own edits, respond **409** with
   `{"error": ..., "existing_handoff_id": "..."}` — the frontend then shows
   "Edit Original / Start Fresh" and re-calls with the chosen mode.
 - `client_remote_ok` (optional bool, default false): acknowledges the client-locality
@@ -213,7 +223,7 @@ triple points at a `.psd`/`.psb` the user loaded (Load PSD node). Handoff creati
 COPIES that file verbatim as `source.psd` — never `write_psd`/`frompil` — so the user
 edits a file with their layers intact; the ORIGINAL stays untouched (non-destructive).
 `source_hash` = sha256 of the raw PSD bytes (not a PNG encoding). The thumbnail comes
-from the §4 flatten of the copy.
+from the §4 flatten of the copy. An `asset` that is a `.psd`/`.psb` takes the same path.
 
 Tier selection: if a UXP plugin websocket is currently connected → Tier 2 (send
 `open_handoff` over WS); else if Tier 1 available → OS-launch Photoshop with the PSD
@@ -712,7 +722,7 @@ end here. It:
    background's own colour changes the MASK without changing the flattened composite;
    such a save is a real change (new edit, `cpsb.updated`), not a duplicate. Every other
    handoff keeps composite-only dedup.
-3. If `origin_kind == "terminal_output"` and the source was in `output/` and setting
+3. If `origin_kind` is `terminal_output` or `asset` and the source was in `output/` and setting
    `sibling_outputs` is on: also writes `<origname>_ps<N>.png` next to the original
    output file and records it as `sibling_output` in the edit entry. `<N>` is the first
    index whose file does not already exist in that folder and is not named by any
@@ -779,7 +789,8 @@ research/research-annotate-node.md retain the design if ever revisited.
   the slot server-side at execute time.
 - `"cpsb.refine"` — a Refine click's canvas upload completed (refine pass R2):
   `{"request_id": 3}`. The frontend live loop (§8) un-mutes the graph's
-  `PhotoshopRefineSource` node(s), queues exactly ONE run, re-mutes them when the queue
+  `PhotoshopRefineSource` node(s) and their muted branch, queues exactly ONE run,
+  re-mutes them when the queue
   drains — or at once if the queue request itself fails (§8 "Refine recovery") — and
   pauses the live auto-queue for the duration (strokes keep streaming; trailing state
   renders on resume).
@@ -820,7 +831,7 @@ rule, and the mounted gallery re-evaluates them when the active workflow changes
 
 Frontend paste-back behavior on `cpsb.updated` is specified in PLAN §3 (clipspace-style
 widget update for `load_image`/`bridge_node`; cosmetic preview + toast with
-"[Add as node]" for `terminal_output`). Auto-queue policy (v0.5.98, owner rule
+"[Add as node]" for `terminal_output`; that toast alone for `asset`). Auto-queue policy (v0.5.98, owner rule
 2026-11-24): **an arriving edit queues the workflow only when the node that opened
 Photoshop has its own control saying so.** There is no global setting.
 - `load_image` origins (a right-click "Open in Photoshop" on `LoadImage` or any other
@@ -830,7 +841,7 @@ Photoshop has its own control saying so.** There is no global setting.
 - `load_psd` origins: queue IFF the handoff's `trigger_policy` — the node's `on_save`
   widget, read at open time (§6b) — is `"Re-run workflow"`. (Paste-back never rewrites
   the node's file widget — the edit is consumed by the node's own execute()/IS_CHANGED.)
-- `terminal_output` and `manual_send` origins: NEVER.
+- `terminal_output`, `manual_send` and `asset` origins: NEVER.
 - `bridge_node` origins: queue IFF the origin node's `mode` widget is
   `"Re-run on every save"` (§6). For the
   other two modes, NEVER: a blocking bridge node delivers the arriving edit
@@ -1454,7 +1465,7 @@ Photoshop has its own control saying so.** There is no global setting.
 
 ### 6f. Live Rendering nodes (realtime drawing M1–M3)
 
-All six nodes in this section are registered under
+All eight nodes in this section are registered under
 `CATEGORY = "Photoshop Bridge/Live Rendering (requires Photoshop)"` — the third and last
 node-browser bucket, alongside §6's `Photoshop Bridge/Handoffs` and
 `Photoshop Bridge/Handoffs (requires Photoshop)`. The `(requires Photoshop)` suffix is
@@ -1505,8 +1516,35 @@ plugin is connected or no frame has streamed yet.
   is connected. That keeps the ComfyUI-only path working (type in the node) while the
   plugin makes it *better* (type in the panel, re-renders live). `IS_CHANGED` returns the
   streamed panel text (or `"no-live-prompt"`), so a panel edit busts the cache; the
-  widget's own value is diffed natively by ComfyUI.
-- **`PhotoshopLiveCreativity`** (same module): a `FLOAT` output for the KSampler's
+  widget's own value is diffed natively by ComfyUI. The optional `preset` input
+  (`PHOTOSHOP_LIVE_PRESET`, from `PhotoshopLiveModel` below) words the prompt for the model:
+  with the FLUX.2 klein preset it becomes an instruction to finish the drawing; any other
+  preset, or nothing connected, leaves it unchanged.
+- **`PhotoshopLiveModel`** (`cpsb/live_presets.py`): `preset` + `model_file` → `MODEL`,
+  `CLIP`, `VAE` and `preset` (`PHOTOSHOP_LIVE_PRESET`, the preset's name). Loads the files
+  with ComfyUI's own loader nodes, found by file name in any subfolder. Preset names are
+  saved in workflows, so they are as binding as node ids:
+
+  | Preset | Files (first name accepted) | Recipe |
+  |---|---|---|
+  | `FLUX.2 klein 4B` | `flux-2-klein-4b-fp8` (`diffusion_models`), `qwen_3_4b` (`text_encoders`), `flux2-vae` (`vae`) | `euler`, FLUX.2 schedule, 4 steps, CFG 1, drawing as `reference_latents` |
+  | `SDXL Lightning (4-step)` | `sdxl_lightning_4step` (`checkpoints`) | `euler`, `sgm_uniform`, 4 steps, CFG 1 |
+  | `SD1.5 LCM` | `DreamShaper8_LCM` (`checkpoints`) | `lcm`, `sgm_uniform`, 4 steps, CFG 2 |
+
+  `model_file` replaces the preset's model with the user's own few-step model of the same
+  family. Missing files raise one error naming every file, its folder and its link; an own
+  file from the wrong folder raises too, and one without a few-step word in its name logs a
+  warning. NOT Tier-2-gated.
+- **`PhotoshopLiveSampler`** (same module): takes `KSampler`'s place, `LATENT` in and out,
+  with the recipe of the connected `preset` instead of sampler/scheduler/CFG widgets.
+  `steps` 0 means the preset's own. Raises when the model is not of the preset's family.
+  `denoise` means what it does in `KSampler` for the Stable Diffusion presets. For FLUX.2
+  klein it is the point on the model's own schedule where sampling starts from the drawing:
+  1.0 equals ComfyUI's stock klein edit recipe, and the reference is always on. That
+  schedule is steep (at 768×512, denoise 0.4 already starts at 84% noise), so the same
+  number changes the picture more than it does on SD1.5. NOT Tier-2-gated. Text encoding is
+  left to `CLIPTextEncode` so that ComfyUI caches it: a stroke never runs the text encoder.
+- **`PhotoshopLiveCreativity`** (same module as the prompt node): a `FLOAT` output for the KSampler's
   `denoise` input (drag onto the socket — no "convert to input" step). The preview panel's Creativity control
   (**Low/Medium/High** buttons — a continuous slider was too granular to read) streams
   `0.0..1.0` (`live_creativity`, §3) — the levels land on the band's min/mid/max; the node
@@ -1549,10 +1587,11 @@ plugin is connected or no frame has streamed yet.
   both, BOTH missing → interrupt with an actionable log. NOT Tier-2-gated. `IS_CHANGED`
   keys on `(request_id, render_seq, canvas_seq)` so each Refine click — or a new render
   under a manual re-queue — runs the branch exactly once, and an unchanged state is
-  cached. **Mute this node to disarm the refine branch**: ComfyUI prunes a muted node's
-  dependent subtree from execution (verified on the test rig against ComfyUI 0.28.0,
-  2026-07-24 — the queue succeeds, the branch is skipped, nothing errors), and the
-  frontend live loop un-mutes it for exactly one queue per `cpsb.refine`.
+  cached. **Mute the whole refine branch to disarm it** (this node and everything after
+  it): the frontend live loop un-mutes it for exactly one queue per `cpsb.refine`. Muting
+  only this node also keeps the branch from running, but current ComfyUI (seen on 0.50.0)
+  then shows a "Required input missing" error for the node after it on every run. Both
+  forms work with the Refine button (§8).
 - **`PhotoshopAddLayer`** (refine pass R1, same module): routes a result STRAIGHT into
   the current Photoshop document as a layer — Eric's "the workflow decides" routing: end
   a refine chain in `PhotoshopLivePreview` for the pane, in THIS node for a document
@@ -1613,7 +1652,7 @@ useless to someone sitting elsewhere but legitimate for VNC/dual-screen setups.
 - The context-menu integration registers via `getNodeMenuItems` when available,
   falling back to a `getExtraMenuOptions` monkeypatch on older frontends (spike §8-1
   will confirm image-region behavior; menu items appear regardless via the node menu).
-- Menu items offered on any node whose `node.imgs` is non-empty: "Open in Photoshop"
+- Menu items offered on any node that shows an image: "Open in Photoshop"
   (no active handoff), or "Edit Original in Photoshop" + "Start Fresh in Photoshop"
   (active handoff exists — tracked client-side from `cpsb.status` events + initial
   `/cpsb/status` fetch).
@@ -1625,8 +1664,8 @@ useless to someone sitting elsewhere but legitimate for VNC/dual-screen setups.
   `mode:"original"` reopens the STALE handoff's stored PSD unconditionally. menu.js now
   additionally requires the handoff's recorded `source` to match the node's CURRENT
   content before offering the submenu: `load_psd` → source.filename equals the node's psd
-  combo selection; `load_image`/`terminal_output` → the source triple matches ANY of
-  `node.imgs` (batches are real); `bridge_node` → no gate (its source.psd is
+  combo selection; `load_image`/`terminal_output` → the image being opened is the
+  source, or one of this handoff's edits (`<managed_dir>/<handoff_id>/`); `bridge_node` → no gate (its source.psd is
   generated/managed — node identity is the correct key and staleness is handled by
   server-side supersede); unknown origin_kind or missing source → fail OPEN, so a
   version-skewed server never silently kills the menu. On rejection the node gets the
@@ -1634,8 +1673,21 @@ useless to someone sitting elsewhere but legitimate for VNC/dual-screen setups.
   In-flight edits are unaffected: pasteback keys strictly by handoff_id, never by this
   menu decision. Residual known gap: a stale bridge_node handoff cross-matching via the
   empty-workflow-name wildcard is still offered (no pixel identity is knowable client-side).
-- Batch nodes (`node.imgs.length > 1`): open the **currently displayed** image
-  (`node.imageIndex ?? 0`); an "Open all N in Photoshop" item appears for N ≤ 8.
+- Batch nodes: open the image under the pointer, else the enlarged one, else the first;
+  an "Open all N in Photoshop" item appears for N ≤ 8. The list comes from `node.imgs` on
+  the classic canvas and from `app.nodeOutputs` for ComfyUI's Vue nodes, which leave
+  `node.imgs` empty while a batch is shown as a grid.
+- **Images anywhere** (v0.5.102, `open_media.js`): the same entry on every image ComfyUI
+  shows outside a node, sent as `origin_kind: "asset"`.
+  - Assets panel (grid, list, "…" menu) and job history: ComfyUI has no extension hook
+    there, so the entry is added to its menu as it opens. A right-click on one of several
+    selected cards means all of them (at most 8, the "Open all" limit); the panel only
+    keeps cards near the visible ones on the page, so a longer selection says "in view".
+    The file is read from the card's own drag data (`application/x-comfy-asset-info`).
+  - Full-size viewer and other images with no menu: a small menu of our own (Open in
+    Photoshop, Copy image, Save image as…). Shift + right-click gives the browser's.
+  - The node entries are moved from below Delete to the top of ComfyUI's menu.
+  - If ComfyUI's markup changes, the entry is missing; nothing else is affected.
 - Frontend settings (ComfyUI settings API, ids): `cpsb.showUpgradeBanner` (bool, default
   true). (`cpsb.autoQueue` was removed in v0.5.98 — §5; a value still stored in a user's
   ComfyUI settings is ignored.)
@@ -1655,7 +1707,8 @@ useless to someone sitting elsewhere but legitimate for VNC/dual-screen setups.
   rendered. Deliberately event-driven, not Auto-Queue "Instant" (which still works, via
   IS_CHANGED caching, but busy-loops). **Refine (R2, `cpsb.refine`):** a Refine click
   runs the graph's muted refine branch exactly once — un-mute every muted
-  `PhotoshopRefineSource` (remembering each node's ORIGINAL mode), queue one run, and
+  `PhotoshopRefineSource`, plus every muted node downstream of it if none of them is
+  active (remembering each node's ORIGINAL mode), queue one run, and
   when that queue drains restore the modes and resume. While refining, live triggers set
   `trailing` instead of queueing (the auto-pause decision: the refine owns the GPU;
   strokes keep streaming and the newest state renders on resume). NOT gated on arming —

@@ -16,6 +16,7 @@ try:
     from .cpsb import annotate as _cpsb_annotate
     from .cpsb import compose_psd as _cpsb_compose_psd
     from .cpsb import live as _cpsb_live
+    from .cpsb import live_presets as _cpsb_live_presets
     from .cpsb import load_psd as _cpsb_load_psd
     from .cpsb import nodes as _cpsb_nodes
 except ImportError as _relative_import_error:
@@ -27,6 +28,7 @@ except ImportError as _relative_import_error:
         from cpsb import annotate as _cpsb_annotate
         from cpsb import compose_psd as _cpsb_compose_psd
         from cpsb import live as _cpsb_live
+        from cpsb import live_presets as _cpsb_live_presets
         from cpsb import load_psd as _cpsb_load_psd
         from cpsb import nodes as _cpsb_nodes
     except ImportError as _flat_import_error:
@@ -65,6 +67,8 @@ NODE_CLASS_MAPPINGS = {
     "PhotoshopLiveCanvas": _cpsb_live.PhotoshopLiveCanvas,
     "PhotoshopLivePrompt": _cpsb_live.PhotoshopLivePrompt,
     "PhotoshopLiveCreativity": _cpsb_live.PhotoshopLiveCreativity,
+    "PhotoshopLiveModel": _cpsb_live_presets.PhotoshopLiveModel,
+    "PhotoshopLiveSampler": _cpsb_live_presets.PhotoshopLiveSampler,
     "PhotoshopLivePreview": _cpsb_live.PhotoshopLivePreview,
     "PhotoshopRefineSource": _cpsb_live.PhotoshopRefineSource,
     "PhotoshopAddLayer": _cpsb_live.PhotoshopAddLayer,
@@ -78,6 +82,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "PhotoshopLiveCanvas": "Photoshop Live Canvas",
     "PhotoshopLivePrompt": "Photoshop Live Prompt",
     "PhotoshopLiveCreativity": "Photoshop Live Creativity",
+    "PhotoshopLiveModel": "Photoshop Live Model",
+    "PhotoshopLiveSampler": "Photoshop Live Sampler",
     "PhotoshopLivePreview": "Photoshop Live Preview",
     "PhotoshopRefineSource": "Photoshop Refine Source",
     "PhotoshopAddLayer": "Photoshop Add Layer",

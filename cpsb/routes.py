@@ -165,7 +165,14 @@ _VALID_SOURCE_TYPES = ("input", "output", "temp")
 #: (`mode: "original"`, which short-circuits to the managed PSD the push
 #: handler wrote) -- omitting it made that Open button 400 with
 #: "Invalid origin_kind".
-_VALID_ORIGIN_KINDS = ("load_image", "terminal_output", "bridge_node", "load_psd", "manual_send")
+_VALID_ORIGIN_KINDS = (
+    "load_image",
+    "terminal_output",
+    "bridge_node",
+    "load_psd",
+    "manual_send",
+    "asset",
+)
 _VALID_MODES = ("new", "original", "fresh")
 
 #: Valid `kind` values for a plugin websocket `upload_edit` message (remote
@@ -557,13 +564,19 @@ def _parse_open_body(body: Any) -> tuple[dict[str, Any], str | None]:
     try:
         filename = str(body["filename"])
         source_type = str(body["type"])
-        origin_node_id = str(body["origin_node_id"])
         origin_kind = str(body["origin_kind"])
+        origin_node_id = "" if origin_kind == "asset" else str(body["origin_node_id"])
     except (KeyError, TypeError):
         return {}, "filename, type, origin_node_id, and origin_kind are required"
 
     subfolder = str(body.get("subfolder", ""))
     workflow_name = str(body.get("workflow_name") or "")
+    if origin_kind == "asset":
+        # An image with no node behind it: the file itself is the identity,
+        # in every workflow. Derived here so no client can get it wrong, and
+        # never a valid node id, so no node lookup can match it.
+        origin_node_id = f"asset:{source_type}/{subfolder}/{filename}"
+        workflow_name = ""
     mode = str(body.get("mode", "new"))
     # Acknowledges the client-locality gate (PROTOCOL.md §2/§7): the
     # frontend sets this once the user has confirmed opening Photoshop on
@@ -814,7 +827,8 @@ async def _resolve_source(
     """:class:`ResolvedSource` for any ``origin_kind`` (PROTOCOL.md §1/§2/§6b).
 
     Dispatches to the psd-native path (raw-bytes identity, verbatim copy)
-    for ``origin_kind: "load_psd"``; every other origin keeps the existing
+    for ``origin_kind: "load_psd"``, and for an ``"asset"`` that is a PSD;
+    every other origin keeps the existing
     behavior -- decode via Pillow, hash the normalized PNG encoding
     (:func:`cpsb.handoff.compute_source_hash`), later re-encoded as a flat
     PSD by :func:`cpsb.psd_io.write_psd`. A single entry point here is what
@@ -826,7 +840,10 @@ async def _resolve_source(
     unchanged, still a direct (fast, small-file) Pillow decode on the loop,
     out of this audit's scope.
     """
-    if fields["origin_kind"] == "load_psd":
+    if fields["origin_kind"] == "load_psd" or (
+        fields["origin_kind"] == "asset"
+        and Path(fields["filename"]).suffix.lower() in PSD_EXTENSIONS
+    ):
         return await _resolve_psd_native_source(context, fields)
     image, error_response = _open_source_image(context, fields)
     if error_response is not None:
@@ -870,7 +887,17 @@ async def open_handoff_route(request: web.Request) -> web.Response:
     mode = fields["mode"]
     # Workflow-scoped: node ids are only unique within one workflow, so
     # workflow B's node "17" must not adopt workflow A's active handoff.
-    existing = manager.find_active_for_node(origin_node_id, fields["workflow_name"])
+    # A Save/Preview Image node can show a whole batch: each image has its own
+    # handoff, so opening the second must not supersede the first and orphan
+    # its document (later saves would be refused).
+    image = SourceRef(
+        filename=fields["filename"], subfolder=fields["subfolder"], type=fields["type"]
+    )
+    existing = manager.find_active_for_node(
+        origin_node_id,
+        fields["workflow_name"],
+        image=image if fields["origin_kind"] == "terminal_output" else None,
+    )
 
     resolved: ResolvedSource | None = None
     supersede_existing = False
@@ -892,10 +919,16 @@ async def open_handoff_route(request: web.Request) -> web.Response:
         resolved, error_response = await _resolve_source(context, fields)
         if error_response is not None:
             return error_response
-        if existing.source_hash is None or existing.source_hash == resolved.source_hash:
+        # The node showing this handoff's own latest edit is the same conflict:
+        # superseding would silently drop the document's layers.
+        if (
+            existing.source_hash is None
+            or existing.source_hash == resolved.source_hash
+            or manager.is_edit_of(existing, image)
+        ):
             return web.json_response(
                 {
-                    "error": "An edit is already in progress for this node",
+                    "error": "An edit is already in progress for this image",
                     "existing_handoff_id": existing.handoff_id,
                 },
                 status=409,
@@ -978,9 +1011,7 @@ async def open_handoff_route(request: web.Request) -> web.Response:
         origin_node_id=origin_node_id,
         origin_kind=fields["origin_kind"],
         workflow_name=fields["workflow_name"],
-        source=SourceRef(
-            filename=fields["filename"], subfolder=fields["subfolder"], type=fields["type"]
-        ),
+        source=image,
         original_image=resolved.thumbnail_image,
         source_hash=resolved.source_hash,
         edit_in_place=edit_in_place,

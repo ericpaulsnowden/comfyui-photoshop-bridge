@@ -1,6 +1,7 @@
 """The realtime-drawing nodes (docs/roadmap/realtime-drawing.md M1/M2/M3).
 
-Six nodes: ``PhotoshopLiveCanvas`` (the canvas in, Tier-2-required),
+Six nodes (the model presets and their sampler are in
+:mod:`cpsb.live_presets`): ``PhotoshopLiveCanvas`` (the canvas in, Tier-2-required),
 ``PhotoshopLivePrompt`` (the preview panel's prompt in) and
 ``PhotoshopLiveCreativity`` (the preview panel's creativity control -> a
 denoise FLOAT) -- both NOT Tier-2-gated, falling back to their own widgets so
@@ -62,7 +63,7 @@ from typing import Any
 
 from PIL import Image
 
-from . import nodes, routes
+from . import live_presets, nodes, routes
 
 logger = logging.getLogger("cpsb")
 
@@ -240,7 +241,8 @@ class PhotoshopLivePrompt:
         "Encode node's text input. Works with ComfyUI alone using this node's own "
         "prompt widget as a fallback; connecting the Photoshop panel plugin lets the "
         "panel's own prompt field take over instead. Meant for the live drawing loop, "
-        "alongside Photoshop Live Canvas."
+        "alongside Photoshop Live Canvas. Wire Photoshop Live Model's preset output into "
+        "preset and the prompt is worded the way that model needs."
     )
 
     @classmethod
@@ -260,10 +262,24 @@ class PhotoshopLivePrompt:
                     },
                 ),
             },
+            "optional": {
+                "preset": (
+                    live_presets.PRESET_TYPE,
+                    {
+                        "tooltip": (
+                            "From Photoshop Live Model. FLUX.2 klein follows "
+                            "instructions, so for that preset your prompt is sent as "
+                            '"Turn this rough drawing into a finished, detailed image: '
+                            '...". Other presets, or nothing connected, leave the '
+                            "prompt as you typed it."
+                        ),
+                    },
+                ),
+            },
         }
 
     @classmethod
-    def IS_CHANGED(cls, prompt: str) -> str:
+    def IS_CHANGED(cls, prompt: str, preset: str | None = None) -> str:
         """Bust the cache when the PANEL prompt changes.
 
         The node widget's own value is already diffed by ComfyUI (it is a
@@ -287,13 +303,13 @@ class PhotoshopLivePrompt:
         live = routes.get_live_prompt(state.app)
         return f"live:{live}" if live is not None else "no-live-prompt"
 
-    def execute(self, prompt: str) -> tuple[str]:
+    def execute(self, prompt: str, preset: str | None = None) -> tuple[str]:
         state = nodes._require_state()
         live = routes.get_live_prompt(state.app)
         effective = live if live is not None else prompt
         source = "plugin panel" if live is not None else "node widget"
         logger.info("cpsb live: serving prompt from %s (%d chars)", source, len(effective))
-        return (effective,)
+        return (live_presets.prompt_for(preset, effective),)
 
 
 class PhotoshopLiveCreativity:
@@ -600,11 +616,11 @@ class PhotoshopRefineSource:
     only BOTH missing interrupts with an actionable log. NOT Tier-2-gated:
     the render slot fills without any plugin.
 
-    **Mute this node to disarm the refine branch.** ComfyUI prunes the whole
-    dependent subtree of a muted node from execution (verified on the test
-    rig, 2026-07-24) -- the frontend live loop un-mutes it for exactly one
-    queue per Refine click (`cpsb.refine`, web/cpsb/live.js) and re-mutes
-    after, so refine chains never run per-stroke.
+    **Mute the whole refine branch to disarm it** (this node and everything
+    after it) -- the frontend live loop un-mutes it for exactly one queue per
+    Refine click (`cpsb.refine`, web/cpsb/live.js) and re-mutes after, so
+    refine chains never run per-stroke. Muting only this node also prunes the
+    branch, but current ComfyUI then reports a missing input on every run.
     """
 
     CATEGORY = "Photoshop Bridge/Live Rendering (requires Photoshop)"

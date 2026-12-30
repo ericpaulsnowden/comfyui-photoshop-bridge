@@ -54,7 +54,7 @@ export function warn(...args) {
  */
 
 /**
- * @typedef {"load_image" | "terminal_output" | "bridge_node" | "load_psd" | "manual_send"} CpsbOriginKind
+ * @typedef {"load_image" | "terminal_output" | "bridge_node" | "load_psd" | "manual_send" | "asset"} CpsbOriginKind
  */
 
 /**
@@ -142,7 +142,8 @@ export function warn(...args) {
  * @property {string} filename
  * @property {string} subfolder
  * @property {CpsbFileType} type
- * @property {string} origin_node_id
+ * @property {string} [origin_node_id] - Required except for `origin_kind:
+ * "asset"`, which has no node: the server derives the id from the file.
  * @property {CpsbOriginKind} origin_kind
  * @property {string} [workflow_name]
  * @property {"new" | "original" | "fresh"} mode

@@ -10,6 +10,9 @@
  * workflow only when the node that opened Photoshop has its own control
  * saying so. A right-click edit on a regular image node never queues.
  *
+ * And how the edit is shown: ComfyUI's Vue nodes draw from `app.nodeOutputs`
+ * and redraw only when an entry is replaced, not when it is changed in place.
+ *
  * The real pasteback.js AND the real state.js run together (state.js's
  * scoping rule is the one under test); only app/api/ui are stubs.
  */
@@ -28,7 +31,7 @@ import { loadEsm } from './harness.mjs'
  * `triggerPolicy` is the handoff's persisted Load PSD `on_save` choice, as
  * the server echoes it on every `cpsb.updated`; `mode` adds a bridge-style
  * `mode` widget to the origin node.
- * @param {{activeWorkflow: string, handoffWorkflow: string, origin?: string, pendingStatus?: boolean, triggerPolicy?: string, mode?: string}} opts
+ * @param {{activeWorkflow: string, handoffWorkflow: string, origin?: string, pendingStatus?: boolean, triggerPolicy?: string, mode?: string, source?: object}} opts
  */
 async function setup({
   activeWorkflow,
@@ -36,7 +39,8 @@ async function setup({
   origin = 'load_image',
   pendingStatus = false,
   triggerPolicy = 'Re-run workflow',
-  mode
+  mode,
+  source = null
 }) {
   // The open graph has its own LoadImage with id 17 showing its own photo.
   const node17 = {
@@ -63,7 +67,7 @@ async function setup({
             origin_kind: origin,
             workflow_name: handoffWorkflow,
             status: 'editing',
-            source: null
+            source
           }
         ]
       : []
@@ -102,6 +106,7 @@ async function setup({
     {
       '../../../scripts/app.js': { app },
       './api.js': api,
+      './image_refs.js': await loadEsm('web/cpsb/image_refs.js', {}, { URL }),
       './state.js': state,
       './ui.js': ui
     },
@@ -122,7 +127,7 @@ async function setup({
     resolveGate(statusBody(known))
     for (let i = 0; i < 10; i++) await Promise.resolve() // let the .then chains run
   }
-  return { node17, calls, fire, resolveStatus }
+  return { app, node17, calls, fire, resolveStatus }
 }
 
 const EDIT = 'photoshop/h1/edit_001.png [input]'
@@ -289,4 +294,64 @@ test('a handoff still unknown after the refresh is not written; the gallery toas
   assert.equal(calls.queued, 0)
   assert.equal(calls.toasts.length, 1)
   assert.match(calls.toasts[0].detail, /gallery/)
+})
+
+const shot = (n) => ({ filename: `feed_${n}.png`, subfolder: 'ps', type: 'output' })
+const names = (output) => Array.from(output.images, (image) => image.filename)
+
+test('an image opened outside the graph never touches it: a toast offers it as a node', async () => {
+  const { app, node17, calls, fire } = await setup({
+    activeWorkflow: 'A',
+    handoffWorkflow: '',
+    origin: 'asset'
+  })
+  fire()
+  assert.equal(node17.widgets[0].value, 'own_photo.png [input]')
+  assert.deepEqual(node17.imgs, [])
+  assert.deepEqual(app.nodeOutputs, {})
+  assert.equal(calls.queued, 0)
+  assert.equal(calls.actionToasts.length, 1)
+  assert.equal(calls.actionToasts[0].actionLabel, 'Add as node')
+})
+
+test('Vue batch grid: only the edited image is replaced, in a new output object', async () => {
+  const { app, node17, fire } = await setup({
+    activeWorkflow: 'A',
+    handoffWorkflow: 'A',
+    origin: 'terminal_output',
+    source: shot(2)
+  })
+  const before = { images: [shot(1), shot(2), shot(3)] }
+  app.nodeOutputs['17'] = before
+  fire()
+  assert.deepEqual(names(app.nodeOutputs['17']), ['feed_1.png', 'edit_001.png', 'feed_3.png'])
+  assert.notEqual(app.nodeOutputs['17'], before)
+  assert.deepEqual(names(before), ['feed_1.png', 'feed_2.png', 'feed_3.png'])
+  assert.deepEqual(node17.imgs, [])
+})
+
+test('a second save replaces the first edit in the same place', async () => {
+  const { app, fire } = await setup({
+    activeWorkflow: 'A',
+    handoffWorkflow: 'A',
+    origin: 'terminal_output',
+    source: shot(2)
+  })
+  app.nodeOutputs['17'] = {
+    images: [shot(1), { filename: 'edit_000.png', subfolder: 'photoshop/h1', type: 'input' }]
+  }
+  fire()
+  assert.deepEqual(names(app.nodeOutputs['17']), ['feed_1.png', 'edit_001.png'])
+})
+
+test('a Save Image node that has since been re-run keeps its newer images', async () => {
+  const { app, fire } = await setup({
+    activeWorkflow: 'A',
+    handoffWorkflow: 'A',
+    origin: 'terminal_output',
+    source: shot(2)
+  })
+  app.nodeOutputs['17'] = { images: [shot(8), shot(9)] }
+  fire()
+  assert.deepEqual(names(app.nodeOutputs['17']), ['feed_8.png', 'feed_9.png'])
 })

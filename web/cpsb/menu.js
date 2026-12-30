@@ -1,8 +1,7 @@
 /**
  * @file Context-menu integration (PROTOCOL.md §8). Registers ONE top-level
- * "Open in Photoshop" item on any node whose `node.imgs` is non-empty — or,
- * as of PROTOCOL.md §6b, any `PhotoshopLoadPSD` node regardless of
- * `node.imgs` (see {@link getNodeMenuItems}'s own doc comment and
+ * "Open in Photoshop" item on any node that shows an image — or, as of
+ * PROTOCOL.md §6b, any `PhotoshopLoadPSD` node whether it does or not (see {@link getNodeMenuItems}'s own doc comment and
  * loadpsd.js) — it acts directly (plus a sibling "Open all N in Photoshop"
  * when applicable) when the node has no active handoff, or opens a submenu
  * containing "Edit Original in Photoshop" / "Start Fresh in Photoshop" (+
@@ -103,8 +102,10 @@
 import { app } from '../../../scripts/app.js'
 import * as api from './api.js'
 import * as compose from './compose.js'
+import { nodeOutputKey, refFromImage, refsFromOutput, sameRef, uniqueRefs } from './image_refs.js'
 import * as loadpsd from './loadpsd.js'
 import * as open from './open.js'
+import * as openMedia from './open_media.js'
 import * as state from './state.js'
 import * as ui from './ui.js'
 
@@ -113,8 +114,6 @@ const imageUploadNodeTypes = new Set()
 
 /** Marks a patched prototype so a node-def reload never chains the monkeypatch through itself twice. */
 const LEGACY_PATCH_FLAG = '__cpsbGetExtraMenuOptionsPatched'
-
-const MAX_BATCH_OPEN = 8
 
 /**
  * @returns {boolean} Whether this frontend supports the declarative
@@ -185,63 +184,63 @@ export function deriveOriginKind(node) {
 }
 
 /**
- * The `{filename, subfolder, type}` a right-click open request should use
- * for *node*. A Load PSD node has no `node.imgs` to read from at all in the
- * common case (PROTOCOL.md §6b: its hand-rolled widget bypasses the stock
- * image-preview pipeline entirely — see loadpsd.js's header) — its file
- * lives on the `psd` COMBO widget's value instead, always `type: "input"`.
- * A Compose node (`PhotoshopComposePSD`) likewise never populates
- * `node.imgs` (it returns plain `IMAGE`/`MASK`/`STRING` tensors, not a
- * SaveImage-style UI preview) — its file is whatever `compose.js`'s
- * `cpsb.compose_written` handler last recorded on the node (build brief item
- * 4: reopening a "Don't open" run's output). Checked BEFORE the `node.imgs`
- * fallback so a stale/absent `node.imgs` on a Compose node never masks a
- * genuinely known written file. Every other node type keeps the original
- * `node.imgs`-based lookup.
- * @param {import('../../../scripts/app.js').LGraphNode} node
- * @param {number} imageIndex
+ * @param {HTMLImageElement | undefined} img - One of a node's `imgs`.
  * @returns {import('./api.js').CpsbImageRef | null}
  */
-function resolveImageRef(node, imageIndex) {
-  if (loadpsd.isLoadPsdNode(node)) return loadpsd.getPsdFileRef(node)
-  if (compose.isComposePsdNode(node)) return compose.getWrittenFileRef(node)
-  return api.parseImageRef(node.imgs?.[imageIndex]?.src)
+function drawnRef(img) {
+  return refFromImage(img) ?? api.parseImageRef(img?.src)
 }
 
 /**
- * Every currently-displayed image on *node*, parsed to
- * `{filename, subfolder, type}` — unlike {@link resolveImageRef} (which
- * addresses exactly one `node.imgs` slot by index, for building an actual
- * open request), this is used by {@link activeHandoffMatchesNode} to check
- * a candidate source against ALL of a batch node's slots at once: batches
- * are real, and the slot that matches a given handoff's source is not
- * necessarily index 0.
+ * Every image *node* is showing, in order.
+ *
+ * `node.imgs` is the classic canvas's own list. ComfyUI's Vue nodes only put
+ * the ONE enlarged image there, and nothing at all while a batch is shown as
+ * a grid, so there the node's recorded output is the full list.
  * @param {import('../../../scripts/app.js').LGraphNode} node
  * @returns {import('./api.js').CpsbImageRef[]}
  */
-function getAllCurrentImageRefs(node) {
-  if (!Array.isArray(node.imgs)) return []
-  const refs = []
-  for (let i = 0; i < node.imgs.length; i++) {
-    const ref = api.parseImageRef(node.imgs[i]?.src)
-    if (ref) refs.push(ref)
-  }
-  return refs
+function shownImages(node) {
+  const output = refsFromOutput(app.nodeOutputs?.[nodeOutputKey(node)])
+  if (window.LiteGraph?.vueNodesMode && output.length) return output
+  const drawn = uniqueRefs((node.imgs ?? []).map(drawnRef))
+  return drawn.length ? drawn : output
 }
 
 /**
- * @param {import('./api.js').CpsbImageRef | null | undefined} a
- * @param {import('./api.js').CpsbImageRef | null | undefined} b
- * @returns {boolean}
+ * The one of *images* the user means: the image under the pointer, else the
+ * one the node has enlarged, else the first.
+ * @param {import('../../../scripts/app.js').LGraphNode} node
+ * @param {import('./api.js').CpsbImageRef[]} images
+ * @returns {import('./api.js').CpsbImageRef | null}
  */
-function sameSourceRef(a, b) {
-  return (
-    !!a &&
-    !!b &&
-    a.filename === b.filename &&
-    (a.subfolder || '') === (b.subfolder || '') &&
-    (a.type || '') === (b.type || '')
-  )
+function pickImage(node, images) {
+  const drawn = node.imgs ?? []
+  // Vue nodes keep the batch's index but only the one image: fall back to it.
+  const enlarged = drawn[node.imageIndex ?? node.overIndex ?? 0] ?? drawn[0]
+  const candidates = [openMedia.clickedImageIn(node), drawnRef(enlarged)]
+  for (const ref of candidates) {
+    const shown = images.find((image) => sameRef(image, ref))
+    if (shown) return shown
+  }
+  return images[0] ?? null
+}
+
+/**
+ * The file behind a node that shows no image of its own. A Load PSD node's
+ * lives on its `psd` COMBO widget, always `type: "input"` (PROTOCOL.md §6b:
+ * its hand-rolled widget bypasses the stock image-preview pipeline — see
+ * loadpsd.js's header). A Compose node (`PhotoshopComposePSD`) returns plain
+ * tensors, so its file is whatever `compose.js`'s `cpsb.compose_written`
+ * handler last recorded (build brief item 4: reopening a "Don't open" run's
+ * output). Asked BEFORE the images, so neither is masked by a stale one.
+ * @param {import('../../../scripts/app.js').LGraphNode} node
+ * @returns {import('./api.js').CpsbImageRef | null}
+ */
+function nodeFile(node) {
+  if (loadpsd.isLoadPsdNode(node)) return loadpsd.getPsdFileRef(node)
+  if (compose.isComposePsdNode(node)) return compose.getWrittenFileRef(node)
+  return null
 }
 
 /**
@@ -267,9 +266,11 @@ function sameSourceRef(a, b) {
  *   its hand-rolled widget bypasses the stock image-preview pipeline
  *   entirely), so identity is the `psd` COMBO's CURRENT selection
  *   ({@link loadpsd.getPsdFileRef}) vs. the handoff's recorded `source`.
- * - `load_image` / `terminal_output`: identity is whichever image(s) the
- *   node currently displays — checked against EVERY slot in `node.imgs` via
- *   {@link getAllCurrentImageRefs}, not just index 0 (batches are real).
+ * - `load_image` / `terminal_output`: identity is the image being opened, or
+ *   an edit of it: after a round trip the node shows the edit, and offering
+ *   only a plain open there would start again from a flat copy and lose the
+ *   document's layers. One image, not any the node shows: each image of a
+ *   batch has a handoff of its own (PROTOCOL.md §2).
  * - `bridge_node` (PhotoshopBridge / Compose / Annotate — PROTOCOL.md §6c):
  *   deliberately NO gate, always matches. These handoffs are created by the
  *   node's own backend execution, never by a menu click ({@link
@@ -291,10 +292,11 @@ function sameSourceRef(a, b) {
  *   own 409 chooser (`open.js`) remains the authoritative backstop
  *   regardless of what the menu guesses.
  * @param {import('../../../scripts/app.js').LGraphNode} node
+ * @param {import('./api.js').CpsbImageRef | null} image - The one to open.
  * @param {import('./api.js').CpsbHandoffMeta} meta
  * @returns {boolean}
  */
-function activeHandoffMatchesNode(node, meta) {
+function activeHandoffMatches(node, image, meta) {
   if (!meta.origin_kind || !meta.source) return true // fail open — see doc comment above
   switch (meta.origin_kind) {
     case 'load_psd': {
@@ -303,7 +305,10 @@ function activeHandoffMatchesNode(node, meta) {
     }
     case 'load_image':
     case 'terminal_output':
-      return getAllCurrentImageRefs(node).some((ref) => sameSourceRef(ref, meta.source))
+      return (
+        sameRef(image, meta.source) ||
+        (image?.type === 'input' && image.subfolder === api.editSubfolder(meta))
+      )
     case 'bridge_node':
       return true
     default:
@@ -336,10 +341,11 @@ function activeHandoffMatchesNode(node, meta) {
  *   duplicating that string.
  * @param {import('../../../scripts/app.js').LGraphNode} node
  * @param {"new" | "original" | "fresh"} mode
- * @param {number} [imageIndex]
+ * @param {import('./api.js').CpsbImageRef | null} image - The one picked when
+ * the menu opened: by now the pointer is elsewhere.
  */
-async function openInPhotoshop(node, mode, imageIndex = node.imageIndex ?? 0) {
-  const ref = resolveImageRef(node, imageIndex)
+async function openInPhotoshop(node, mode, image) {
+  const ref = nodeFile(node) ?? image
   if (!ref) {
     ui.showToast({
       severity: 'error',
@@ -368,61 +374,20 @@ async function openInPhotoshop(node, mode, imageIndex = node.imageIndex ?? 0) {
 }
 
 /**
- * "Open all N in Photoshop": opens every image on the node without
- * interrupting the batch with a per-image dialog — an image that already
- * has an active handoff is silently re-opened (`mode: "original"`) instead
- * of popping the Edit Original / Start Fresh chooser N times. The
- * PROTOCOL.md §2 remote-open confirm is likewise resolved at most ONCE for
- * the whole batch, not per image: client locality can't change between
- * images in the same call, and {@link open.openWithRemoteConfirm} persists
- * an "allow" to `localStorage` before the next iteration's request even
- * goes out, so only the first 428 in the loop can ever show the dialog. If
- * the user declines it, {@link open.RemoteOpenCancelled} aborts the whole
- * batch immediately rather than continuing to the next image.
+ * "Open all N in Photoshop" ({@link open.openBatch}).
  * @param {import('../../../scripts/app.js').LGraphNode} node
+ * @param {import('./api.js').CpsbImageRef[]} images
  */
-async function openAllInPhotoshop(node) {
-  const count = node.imgs.length
-  const originKind = deriveOriginKind(node)
-  const workflowName = state.getWorkflowName()
-  let opened = 0
-  for (let i = 0; i < count; i++) {
-    const ref = api.parseImageRef(node.imgs[i]?.src)
-    if (!ref) continue
-    const body = {
-      filename: ref.filename,
-      subfolder: ref.subfolder,
-      type: ref.type,
+async function openAllInPhotoshop(node, images) {
+  await open.openBatch(
+    images.map((ref) => ({
+      ...ref,
       origin_node_id: String(node.id),
-      origin_kind: originKind,
-      workflow_name: workflowName,
+      origin_kind: deriveOriginKind(node),
+      workflow_name: state.getWorkflowName(),
       mode: 'new'
-    }
-    try {
-      await open.openWithRemoteConfirm(body)
-      opened++
-    } catch (error) {
-      if (error instanceof open.RemoteOpenCancelled) break
-      if (error instanceof api.CpsbApiError && error.status === 409) {
-        try {
-          await open.openWithRemoteConfirm({ ...body, mode: 'original' })
-          opened++
-          continue
-        } catch (retryError) {
-          if (retryError instanceof open.RemoteOpenCancelled) break
-          api.debugLog('batch re-open (original) failed', retryError)
-        }
-      } else {
-        api.debugLog('batch open failed for image', i, error)
-      }
-    }
-  }
-  const failed = count - opened
-  ui.showToast({
-    severity: failed > 0 ? 'warn' : 'info',
-    summary: `Opening ${opened} of ${count} images in Photoshop…`,
-    detail: failed > 0 ? `${failed} could not be opened — see console for details.` : undefined
-  })
+    }))
+  )
 }
 
 /**
@@ -456,7 +421,7 @@ async function openAllInPhotoshop(node) {
  * handling in {@link openInPhotoshop}), since a menu built from
  * slightly-stale client state could otherwise under- or over-disable.
  *
- * The `node.imgs?.length` gate below is allowlist-extended for Load PSD
+ * The "shows an image" gate below is allowlist-extended for Load PSD
  * nodes (PROTOCOL.md §6b): that node type's hand-rolled upload widget never
  * populates `node.imgs` (see loadpsd.js's header — it deliberately doesn't
  * hook into the stock image-preview pipeline), so without this exception a
@@ -473,41 +438,41 @@ async function openAllInPhotoshop(node) {
  * them, no extra branching needed there. The re-open itself goes through the
  * exact same `mode: 'new'` → `open.openInteractive` → `POST /cpsb/open` path
  * as every other node's right-click "Open in Photoshop" ({@link
- * openInPhotoshop}/{@link resolveImageRef}), so it inherits the same
+ * openInPhotoshop}/{@link nodeFile}), so it inherits the same
  * client-locality confirm and Tier 1/Tier 2 handling for free.
  * @param {import('../../../scripts/app.js').LGraphNode} node
  * @returns {import('../../../scripts/app.js').IContextMenuValue[]}
  */
 export function getNodeMenuItems(node) {
-  const hasComposeWrittenFile = compose.isComposePsdNode(node) && compose.hasWrittenFile(node)
-  if (!node.imgs?.length && !loadpsd.isLoadPsdNode(node) && !hasComposeWrittenFile) return []
+  const hasFile =
+    loadpsd.isLoadPsdNode(node) ||
+    (compose.isComposePsdNode(node) && compose.hasWrittenFile(node))
+  const images = shownImages(node)
+  const image = pickImage(node, images)
+  if (!image && !hasFile) return previewMenuItems(node)
+  openMedia.raiseNodeEntries()
 
-  // state.getActiveHandoffForNode only matches on node id + workflow +
-  // status (see its own doc comment) -- activeHandoffMatchesNode is the
-  // additional source-identity gate that keeps a handoff belonging to a
-  // DIFFERENT image (stale session, or a different unsaved workflow) from
-  // ever being offered as "this node's" Edit Original / Start Fresh. A
-  // rejected match is treated exactly like "no active handoff" below.
-  const candidateHandoff = state.getActiveHandoffForNode(String(node.id))
-  const activeHandoff =
-    candidateHandoff && activeHandoffMatchesNode(node, candidateHandoff)
-      ? candidateHandoff
-      : undefined
-  const tierInfo = state.getTierInfo()
-  const unavailable = !tierInfo.tier1Effective && !tierInfo.tier2Connected
-  // tier1EffectiveReason (state.js) is built specifically for this: a
-  // human-readable reason, guaranteed non-empty whenever tier1Effective is
-  // false, which `unavailable` above requires -- so a disabled item names
-  // WHY instead of just "(unavailable)" with no explanation.
-  const suffix = unavailable ? ` (unavailable — ${tierInfo.tier1EffectiveReason})` : ''
+  // The lookup itself only matches on node id + workflow + status (see its
+  // own doc comment) -- activeHandoffMatches is the additional
+  // source-identity gate that keeps a handoff belonging to a DIFFERENT image
+  // (stale session, or a different unsaved workflow) from ever being offered
+  // as "this image's" Edit Original / Start Fresh. No match is treated as
+  // "no active handoff" below.
+  const activeHandoff = state.getActiveHandoffForNode(String(node.id), (meta) =>
+    activeHandoffMatches(node, image, meta)
+  )
+  // A disabled item names WHY instead of just "(unavailable)".
+  const reason = openMedia.unavailableReason()
+  const unavailable = !!reason
+  const suffix = unavailable ? ` (unavailable — ${reason})` : ''
 
-  const count = node.imgs?.length ?? 0
+  const count = images.length
   const batchItem =
-    count >= 2 && count <= MAX_BATCH_OPEN
+    count >= 2 && count <= open.MAX_BATCH_OPEN
       ? {
           content: `Open all ${count} in Photoshop${suffix}`,
           disabled: unavailable,
-          callback: () => openAllInPhotoshop(node)
+          callback: () => openAllInPhotoshop(node, images)
         }
       : null
 
@@ -516,7 +481,7 @@ export function getNodeMenuItems(node) {
       {
         content: `Open in Photoshop${suffix}`,
         disabled: unavailable,
-        callback: () => openInPhotoshop(node, 'new')
+        callback: () => openInPhotoshop(node, 'new', image)
       }
     ]
     if (batchItem) items.push(batchItem)
@@ -527,12 +492,12 @@ export function getNodeMenuItems(node) {
     {
       content: `Edit Original in Photoshop${suffix}`,
       disabled: unavailable,
-      callback: () => openInPhotoshop(node, 'original')
+      callback: () => openInPhotoshop(node, 'original', image)
     },
     {
       content: `Start Fresh in Photoshop${suffix}`,
       disabled: unavailable,
-      callback: () => openInPhotoshop(node, 'fresh')
+      callback: () => openInPhotoshop(node, 'fresh', image)
     }
   ]
   if (batchItem) submenuOptions.push(batchItem)
@@ -545,6 +510,21 @@ export function getNodeMenuItems(node) {
       submenu: { options: submenuOptions }
     }
   ]
+}
+
+/**
+ * The entry for an image a node shows on behalf of another, such as a
+ * preview on a subgraph node. It is not the node's own, so it opens as an
+ * image without a node.
+ * @param {import('../../../scripts/app.js').LGraphNode} node
+ * @returns {import('../../../scripts/app.js').IContextMenuValue[]}
+ */
+function previewMenuItems(node) {
+  const clicked = openMedia.clickedImageIn(node)
+  if (!clicked) return []
+  openMedia.raiseNodeEntries()
+  const { label, disabled } = openMedia.entryFor(1, false)
+  return [{ content: label, disabled, callback: () => openMedia.openAssets([clicked]) }]
 }
 
 /**
